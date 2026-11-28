@@ -448,7 +448,7 @@ fn inspector_header(state: AppState, left_nav: impl IntoElement) -> impl IntoEle
                                 |s| s.max_w(px(136.0)),
                             )
                             .style_when(
-                                move || compact.get() && !(tight.get() && sidebar_open.get()),
+                                move || tight.get() && !sidebar_open.get(),
                                 |s| s.max_w(px(196.0)),
                             )
                             .child(ui_image_pill_button(

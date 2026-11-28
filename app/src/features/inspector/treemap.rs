@@ -101,7 +101,7 @@ fn treemap_toolbar(
                 .flex_row()
                 .flex_wrap()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(px(120.0))
                 .items_center()
                 .gap_1()
                 .child(dynamic(move || {
@@ -301,7 +301,10 @@ fn treemap_canvas_view(
     w: f32,
     h: f32,
 ) -> impl IntoElement {
-    let tiles = layout_treemap_tiles(node, w, h, top_layer_ids);
+    // Reserve the 1px outer frame border on all four edges so right/bottom tiles never overwrite it.
+    let inner_w = (w - 2.0).max(1.0);
+    let inner_h = (h - 2.0).max(1.0);
+    let tiles = layout_treemap_tiles(node, inner_w, inner_h, top_layer_ids);
     let parent_size = node.size.max(1);
     let leave_state = state.clone();
 
@@ -315,7 +318,6 @@ fn treemap_canvas_view(
         .justify_center()
         .child(
             view()
-                .relative()
                 .w(px(w))
                 .h(px(h))
                 .rounded(radius_control)
@@ -324,9 +326,17 @@ fn treemap_canvas_view(
                 .border_color(move || theme().border)
                 .bg(move || theme().muted)
                 .on_mouse_leave(move |_: &MouseEvent| leave_state.treemap_hovered.set(None))
-                .children(tiles.into_iter().map(move |tile| {
-                    render_treemap_tile(state.clone(), res.clone(), tile, parent_size)
-                })),
+                .child(
+                    view()
+                        .relative()
+                        .w(px(inner_w))
+                        .h(px(inner_h))
+                        .overflow_hidden()
+                        .rounded(radius_inset)
+                        .children(tiles.into_iter().map(move |tile| {
+                            render_treemap_tile(state.clone(), res.clone(), tile, parent_size)
+                        })),
+                ),
         )
 }
 

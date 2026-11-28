@@ -431,7 +431,7 @@ pub fn ui_image_pill_button(
         button()
             .on_press(on_press)
             .min_h(px(28.0))
-            .max_w(px(280.0))
+            .max_w(px(300.0))
             .px_2()
             .py_1()
             .flex_row()
