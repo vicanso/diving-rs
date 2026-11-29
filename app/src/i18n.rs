@@ -1,6 +1,6 @@
-//! Application UI localization (`EN` / `ZH`) aligned with `diving_core::Lang`.
+//! Application UI localization (`EN` / `ZH`) aligned with `diving_model::Lang`.
 
-use diving_core::Lang;
+use diving_model::Lang;
 
 /// Display language chosen by the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1111,6 +1111,96 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "Registry settings saved and applied.",
         "私有仓库配置已保存并热生效。",
     ),
+    // Web parity: API token authentication, MCP guide, mobile layout & downloads
+    ("api_token.button", "API Token", "API 令牌"),
+    ("api_token.title", "API Token Required", "需要 API 令牌"),
+    (
+        "api_token.intro",
+        "This server requires an API token (--api-token / DIVING_API_TOKEN). It is kept in session storage for this tab.",
+        "此服务启用了 API 令牌认证（--api-token / DIVING_API_TOKEN），令牌将保存在当前会话中。",
+    ),
+    (
+        "api_token.invalid",
+        "The API token was rejected (401 Unauthorized). Please enter a valid token.",
+        "API 令牌无效（401 未授权），请重新输入有效的令牌。",
+    ),
+    ("api_token.placeholder", "Enter API token", "输入 API 令牌"),
+    ("api_token.save", "Save & Retry", "保存并重试"),
+    ("api_token.clear", "Clear Token", "清除令牌"),
+    ("api_token.cancel", "Cancel", "取消"),
+    ("mcp.button", "MCP", "MCP"),
+    ("mcp.title", "Connect AI via MCP", "通过 MCP 接入 AI"),
+    (
+        "mcp.intro",
+        "Add diving to an MCP-capable AI client (Claude Code, Cursor, …) and the AI can analyze images and query their files directly.",
+        "把 diving 接入支持 MCP 的 AI 客户端（Claude Code、Cursor 等），AI 就能直接分析镜像、查询文件。",
+    ),
+    (
+        "mcp.quick_desc",
+        "Connect Claude Code, Cursor, and AI tools",
+        "接入 Claude Code、Cursor 等 AI 工具",
+    ),
+    ("mcp.endpoint_label", "Endpoint", "接入地址"),
+    ("mcp.claude_label", "Claude Code", "Claude Code"),
+    (
+        "mcp.json_label",
+        "Other clients (JSON config)",
+        "其它客户端（JSON 配置）",
+    ),
+    (
+        "mcp.json_note",
+        "Works for Claude Code's .mcp.json, Cursor and similar; a few clients name the fields differently — check their docs.",
+        "适用于 Claude Code 的 .mcp.json、Cursor 等；个别客户端的字段名略有不同，以其文档为准。",
+    ),
+    (
+        "mcp.token_notice",
+        "This server requires a token: replace <token> with the value set via --mcp-token or DIVING_MCP_TOKEN when the server was started.",
+        "此服务需要 token：请把 <token> 换成启动服务时用 --mcp-token 或 DIVING_MCP_TOKEN 设置的值。",
+    ),
+    (
+        "mcp.host_blocked",
+        "The current address {0} is not in MCP's allowed Host list, so clients using the endpoint above will be rejected (403). Start the server with --mcp-token, or add this address to mcp_allowed_hosts in ~/.diving/config.yml.",
+        "当前地址 {0} 不在 MCP 允许的 Host 列表中，客户端用上面的地址连接会被拒绝（403）。请在启动服务时设置 --mcp-token，或在 ~/.diving/config.yml 的 mcp_allowed_hosts 中加入该地址。",
+    ),
+    ("mcp.tools_label", "Tools", "提供的工具"),
+    (
+        "mcp.tool_analyze_image",
+        "Analyze an image and return a Markdown report",
+        "分析镜像，返回 Markdown 报告",
+    ),
+    (
+        "mcp.tool_get_findings",
+        "The same findings as JSON",
+        "同样的结论，以 JSON 返回",
+    ),
+    (
+        "mcp.tool_list_files",
+        "Page through files, filtered by layer, directory, keyword or size",
+        "分页查询文件，可按层、目录、关键字、大小过滤",
+    ),
+    (
+        "mcp.tool_read_file",
+        "Read a text file from one layer",
+        "读取某一层中的文本文件",
+    ),
+    (
+        "mcp.tool_diff_images",
+        "Compare two images (e.g. two releases)",
+        "对比两个镜像（如两个版本）",
+    ),
+    (
+        "mcp.tool_latest_images",
+        "Recently analyzed images",
+        "最近分析过的镜像",
+    ),
+    ("mobile.view_layers", "Layers", "镜像层"),
+    ("mobile.view_workspace", "Inspector", "详情面板"),
+    ("landing.server_recent", "Recently analyzed", "最近分析"),
+    (
+        "notice.download_started",
+        "Downloading {0}…",
+        "正在下载 {0}…",
+    ),
 ];
 
 /// Returns the desktop version badge string (preferring `DIVING_APP_VERSION` in CI/nightly builds).
@@ -1142,7 +1232,7 @@ pub fn tf(lang: UiLang, key: &'static str, args: &[&str]) -> String {
     out
 }
 
-/// Maps `diving_core::Lang` into the desktop UI `UiLang`.
+/// Maps `diving_model::Lang` into the desktop UI `UiLang`.
 pub fn ui_lang_from_core(lang: Lang) -> UiLang {
     match lang {
         Lang::En => UiLang::En,

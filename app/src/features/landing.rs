@@ -20,10 +20,13 @@ const SAMPLE_IMAGES: &[&str] = &[
 
 /// Renders the calm centered Desktop Launcher in the main stage.
 pub fn landing_view(state: AppState) -> impl IntoElement {
+    let caps = state.service.capabilities();
+    let server_info = state.server_info;
     let err_cond = state.clone();
     let err_view = state.clone();
     let preview_cond = state.clone();
     let preview_view = state.clone();
+    let server_recent_state = state.clone();
 
     scroll().flex_1().child(
         view()
@@ -37,7 +40,13 @@ pub fn landing_view(state: AppState) -> impl IntoElement {
                 }
             })
             .pb_8()
-            .px_6()
+            .px(move || {
+                if window().width < px(640.0) {
+                    px(16.0)
+                } else {
+                    px(24.0)
+                }
+            })
             .child(
                 view()
                     .w_full()
@@ -48,6 +57,15 @@ pub fn landing_view(state: AppState) -> impl IntoElement {
                     .child(unified_command_bar(state.clone()))
                     .child(quick_action_grid(state.clone()))
                     .child(sample_strip(state))
+                    .child(when(
+                        move || {
+                            caps.web_mcp_guide
+                                && server_info
+                                    .get()
+                                    .is_some_and(|info| !info.images.is_empty())
+                        },
+                        move || server_recent_strip(server_recent_state.clone()),
+                    ))
                     .child(when(
                         move || err_cond.analyze_error.get().is_some(),
                         move || error_banner(err_view.clone()),
@@ -146,7 +164,13 @@ fn unified_command_bar(state: AppState) -> impl IntoElement {
         )
         .child(
             view()
-                .w(px(122.0))
+                .w(move || {
+                    if window().width < px(560.0) {
+                        px(92.0)
+                    } else {
+                        px(122.0)
+                    }
+                })
                 .flex_shrink_0()
                 .child(ui_borderless_select(
                     move || arch_select_items(lang.get()),
@@ -176,37 +200,106 @@ fn unified_command_bar(state: AppState) -> impl IntoElement {
 }
 
 fn quick_action_grid(state: AppState) -> impl IntoElement {
+    let caps = state.service.capabilities();
     let lang = state.lang;
+    let server_info = state.server_info;
     let file_state = state.clone();
     let local_state = state.clone();
-    let compare_state = state;
+    let compare_state = state.clone();
+    let mcp_state = state;
 
-    view()
+    let mut grid = view()
         .w_full()
-        .flex_row()
-        .items_stretch()
         .gap_2p5()
-        .child(ui_action_card(
+        .style_when(move || window().width < px(560.0), |s| s.flex_col())
+        .style_when(
+            move || window().width >= px(560.0),
+            |s| s.flex_row().items_stretch(),
+        );
+
+    if caps.local_file_picker {
+        grid = grid.child(ui_action_card(
             move || SharedString::from(t(lang.get(), "menu.open_local_file")),
             move || SharedString::from(t(lang.get(), "landing.quick_local_file_desc")),
             IconName::FolderInput,
             Some("mod+o"),
             move || file_state.open_local_file_dialog(),
-        ))
-        .child(ui_action_card(
+        ));
+    }
+
+    if caps.local_runtimes {
+        grid = grid.child(ui_action_card(
             move || SharedString::from(t(lang.get(), "menu.browse_local_images")),
             move || SharedString::from(t(lang.get(), "landing.quick_docker_desc")),
             IconName::Container,
             Some("mod+shift+o"),
             move || local_state.open_local_picker(),
-        ))
-        .child(ui_action_card(
-            move || SharedString::from(t(lang.get(), "menu.compare_with")),
-            move || SharedString::from(t(lang.get(), "landing.quick_compare_desc")),
-            IconName::Compare,
-            Some("mod+d"),
-            move || compare_state.open_compare_dialog(),
-        ))
+        ));
+    }
+
+    grid = grid.child(ui_action_card(
+        move || SharedString::from(t(lang.get(), "menu.compare_with")),
+        move || SharedString::from(t(lang.get(), "landing.quick_compare_desc")),
+        IconName::Compare,
+        Some("mod+d"),
+        move || compare_state.open_compare_dialog(),
+    ));
+
+    if caps.web_mcp_guide {
+        grid = grid.child(when(
+            move || server_info.get().is_some_and(|info| info.mcp.enabled),
+            move || {
+                let s = mcp_state.clone();
+                ui_action_card(
+                    move || SharedString::from(t(lang.get(), "mcp.button")),
+                    move || SharedString::from(t(lang.get(), "mcp.quick_desc")),
+                    IconName::Globe,
+                    None,
+                    move || s.open_mcp_guide(),
+                )
+            },
+        ));
+    }
+
+    grid
+}
+
+fn server_recent_strip(state: AppState) -> impl IntoElement {
+    let lang = state.lang;
+    let server_info = state.server_info;
+
+    view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1p5()
+        .child(
+            text(move || format!("{}:", t(lang.get(), "landing.server_recent")))
+                .text_xs()
+                .font_family(font_mono_family())
+                .text_color(text_tertiary),
+        )
+        .child(dynamic(move || {
+            let images = server_info
+                .get()
+                .map(|info| info.images)
+                .unwrap_or_default();
+            let mut row = view().flex_row().flex_wrap().items_center().gap_1p5();
+            for img in images {
+                let click_state = state.clone();
+                let img_label = img.clone();
+                row = row.child(ui_button(
+                    img_label,
+                    ButtonVariant::Ghost,
+                    UiSize::Xs,
+                    None,
+                    state.is_loading,
+                    false,
+                    move || click_state.analyze(img.clone(), None),
+                ));
+            }
+            row
+        }))
 }
 
 fn sample_strip(state: AppState) -> impl IntoElement {

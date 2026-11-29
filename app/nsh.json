@@ -8,6 +8,9 @@
   "appearance": "system",
   "rust": ".",
   "root": "App",
+  "web": {
+    "host": "web-host.js"
+  },
   "window": {
     "defaultSize": { "width": 1280, "height": 820 },
     "minSize": { "width": 960, "height": 640 },
@@ -17,6 +20,8 @@
   "capabilities": {
     "application": true,
     "homeDir": true,
+    "network": { "hosts": ["*"] },
+    "host": ["downloadText", "downloadUrl"],
     "picker": true,
     "clipboard": true,
     "statusBar": true,

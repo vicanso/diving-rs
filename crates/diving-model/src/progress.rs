@@ -40,7 +40,8 @@ pub enum ProgressEvent {
 /// Callback invoked synchronously when analysis reaches a progress milestone.
 pub type ProgressCallback = Arc<dyn Fn(ProgressEvent) + Send + Sync>;
 
-pub(crate) fn emit_progress(cb: Option<&ProgressCallback>, event: ProgressEvent) {
+#[doc(hidden)]
+pub fn emit_progress(cb: Option<&ProgressCallback>, event: ProgressEvent) {
     if let Some(cb) = cb {
         cb(event);
     }

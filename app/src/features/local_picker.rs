@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use diving_core::{LocalContainerImage, LocalRuntime};
+use diving_model::{LocalContainerImage, LocalRuntime};
 use nsh_core::AccessibilityState;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;

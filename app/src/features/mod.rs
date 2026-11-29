@@ -1,24 +1,28 @@
 //! Desktop application screens and overlays built purely over `crate::ui::*`,
 //! `crate::domain::*`, `crate::i18n::*`, and `nsh_core` layout primitives.
 
+pub mod api_token_dialog;
 pub mod command_palette;
 pub mod diff;
 pub mod file_preview_sheet;
 pub mod inspector;
 pub mod landing;
 pub mod local_picker;
+pub mod mcp_guide_dialog;
 pub mod menu_and_keys;
 pub mod provenance_dialog;
 pub mod registry_auth_dialog;
 pub mod sidebar;
 pub mod title_bar;
 
+pub use api_token_dialog::api_token_dialog;
 pub use command_palette::command_palette_overlay;
 pub use diff::{compare_dialog, diff_workspace};
 pub use file_preview_sheet::file_preview_sheet;
 pub use inspector::inspector_workspace;
 pub use landing::landing_view;
 pub use local_picker::local_picker_dialog;
+pub use mcp_guide_dialog::mcp_guide_dialog;
 pub use menu_and_keys::{
     bind_global_keys, install_application_menu, install_desktop_menus_and_keys,
 };
@@ -61,8 +65,13 @@ pub fn registry_auth_fix_button(
     let image_ref = Rc::new(image_ref);
     let image_ref_btn = Rc::clone(&image_ref);
 
+    let registry_supported = action_state.service.capabilities().registry_settings;
+
     when(
         move || {
+            if !registry_supported {
+                return false;
+            }
             let err = err_text();
             let img = (*image_ref)();
             is_registry_auth_or_tls_error(&err) && extract_registry_host_from_image(&img).is_some()

@@ -2,14 +2,9 @@ use super::elf::{
     analyze_runtime_compat, check_unstripped_binary, sort_unstripped_binaries,
     unstripped_candidates, UnstrippedBinary, MAX_STRIP_CANDIDATE_BYTES,
 };
-use super::image_ref::{
-    is_local_registry, normalize_arch, repository_path, ImageInfo, REGISTRY_LOCAL_CONTAINER,
-    REGISTRY_LOCAL_DOCKER, REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN,
-};
 use super::layer::{is_os_release_entry, scan_blob_targets};
 use super::local::{save_container_image_to_file, save_local_image_to_file};
-use super::model::{DockerAnalyzeResult, ImagePreview};
-use super::oci_image::{plan_cross_layer_duplicates, DuplicateGroup, FileTreeItem, ImageLayer};
+use super::oci_image::plan_cross_layer_duplicates;
 use super::registry::{
     resolve_layer_concurrency, DockerImageParams, RegistryCaches, RegistryClient,
 };
@@ -20,15 +15,18 @@ use super::scan::{
     probe_base_os, reconstruct_dockerfile, scan_layers, LayerScan,
 };
 use crate::error::{Error, IoSnafu, Result};
-use crate::i18n::Lang;
-use crate::progress::{emit_progress, ProgressCallback, ProgressEvent};
-use crate::recommend::build_recommendations;
 use crate::sensitive::SensitivePatterns;
 use crate::store::{
     read_analysis, read_last_known, remember_digest, touch_blob_times, write_analysis, CacheStore,
 };
 use crate::tl_info;
 use chrono::DateTime;
+use diving_model::{
+    build_recommendations, emit_progress, is_local_registry, normalize_arch, repository_path,
+    DockerAnalyzeResult, DuplicateGroup, FileTreeItem, ImageInfo, ImageLayer, ImagePreview, Lang,
+    ProgressCallback, ProgressEvent, REGISTRY_LOCAL_CONTAINER, REGISTRY_LOCAL_DOCKER,
+    REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN,
+};
 use snafu::ResultExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
@@ -530,9 +528,9 @@ pub(crate) async fn analyze_or_last_known(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::DiffOptions;
     use crate::store::{is_safe_blob_id, sha256_hex, CacheConfig};
     use crate::Analyzer;
+    use diving_model::DiffOptions;
     use serde_json::{json, to_vec};
     use std::fs::{self, write as write_bytes};
     use tar::{Builder as TarBuilder, Header as TarHeader};

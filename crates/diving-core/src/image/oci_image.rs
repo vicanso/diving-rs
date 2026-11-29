@@ -1,9 +1,10 @@
-use super::image_ref::{host_arch, platform_matches};
 use super::layer::normalize_tar_path;
+use diving_model::{
+    host_arch, platform_matches, DuplicateGroup, DuplicatePath, FileTreeItem, ImageFileInfo, Op,
+};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_repr::{Deserialize_repr, Serialize_repr};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 pub static MEDIA_TYPE_IMAGE_INDEX: &str = "application/vnd.oci.image.index.v1+json";
 pub static MEDIA_TYPE_DOCKER_SCHEMA2_MANIFEST: &str =
@@ -11,44 +12,6 @@ pub static MEDIA_TYPE_DOCKER_SCHEMA2_MANIFEST: &str =
 pub static MEDIA_TYPE_MANIFEST_LIST: &str =
     "application/vnd.docker.distribution.manifest.list.v2+json";
 pub static MEDIA_TYPE_OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
-
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageFileInfo {
-    pub path: String,
-    pub link: String,
-    pub size: u64,
-    pub mode: String,
-    pub uid: u64,
-    pub gid: u64,
-    pub is_whiteout: Option<bool>,
-    #[serde(default)]
-    pub is_opaque: Option<bool>,
-}
-
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageLayer {
-    pub created: String,
-    pub digest: String,
-    pub cmd: String,
-    pub size: u64,
-    pub media_type: String,
-    pub unpack_size: u64,
-    pub empty: bool,
-    #[serde(default)]
-    pub diff_id: String,
-}
-
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageFileSummary {
-    pub layer_index: usize,
-    pub op: Op,
-    pub info: ImageFileInfo,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub written_in: Option<usize>,
-}
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,29 +164,6 @@ pub struct ImageRootfs {
     pub diff_ids: Vec<String>,
 }
 
-#[derive(Default, Debug, Clone, PartialEq, Serialize_repr, Deserialize_repr)]
-#[repr(u8)]
-pub enum Op {
-    #[default]
-    None,
-    Removed,
-    Modified,
-    Added,
-}
-
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileTreeItem {
-    pub name: String,
-    pub link: String,
-    pub size: u64,
-    pub mode: String,
-    pub uid: u64,
-    pub gid: u64,
-    pub op: Op,
-    pub children: Vec<FileTreeItem>,
-}
-
 struct TreeNode<'a> {
     item: FileTreeItem,
     children: Vec<TreeNode<'a>>,
@@ -288,78 +228,6 @@ fn insert_tree_node<'a>(
     insert_tree_node(&mut child.children, &mut child.child_index, rest, leaf);
 }
 
-/// One file as it ends up in the running container: the topmost copy.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FinalFile {
-    pub size: u64,
-    /// 0-based index of the layer that wrote this copy.
-    pub layer: usize,
-    pub mode: String,
-    pub link: String,
-}
-
-/// The filesystem a container sees, from the per-layer file trees.
-pub fn final_filesystem(file_tree_list: &[Vec<FileTreeItem>]) -> BTreeMap<String, FinalFile> {
-    let mut files: BTreeMap<String, FinalFile> = BTreeMap::new();
-    for (layer, tree) in file_tree_list.iter().enumerate() {
-        let mut removed: Vec<String> = Vec::new();
-        let mut added: Vec<(String, &FileTreeItem)> = Vec::new();
-        collect_layer_entries(tree, "", &mut removed, &mut added);
-        for path in removed {
-            remove_subtree(&mut files, &path);
-        }
-        for (path, item) in added {
-            files.insert(
-                path,
-                FinalFile {
-                    size: item.size,
-                    layer,
-                    mode: item.mode.clone(),
-                    link: item.link.clone(),
-                },
-            );
-        }
-    }
-    files
-}
-
-fn remove_subtree(files: &mut BTreeMap<String, FinalFile>, path: &str) {
-    files.remove(path);
-    let below = format!("{path}/");
-    let doomed: Vec<String> = files
-        .range(below.clone()..)
-        .take_while(|(p, _)| p.starts_with(&below))
-        .map(|(p, _)| p.clone())
-        .collect();
-    for p in doomed {
-        files.remove(&p);
-    }
-}
-
-fn collect_layer_entries<'a>(
-    items: &'a [FileTreeItem],
-    parent: &str,
-    removed: &mut Vec<String>,
-    added: &mut Vec<(String, &'a FileTreeItem)>,
-) {
-    for item in items {
-        let path = match (parent, item.name.as_str()) {
-            ("", ".") => String::new(),
-            ("", name) => name.to_string(),
-            (parent, name) => format!("{parent}/{name}"),
-        };
-        if item.op == Op::Removed && !path.is_empty() {
-            removed.push(path.clone());
-        }
-        if !item.children.is_empty() {
-            collect_layer_entries(&item.children, &path, removed, added);
-        } else if path.is_empty() {
-        } else if item.op != Op::Removed {
-            added.push((path, item));
-        }
-    }
-}
-
 pub fn convert_files_to_file_tree(
     files: &[ImageFileInfo],
     modified_paths: &HashSet<String>,
@@ -400,23 +268,6 @@ pub fn convert_files_to_file_tree(
 }
 
 // ---- Cross-layer duplicate file detection ---------------------------
-
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DuplicatePath {
-    pub layer_index: usize,
-    pub path: String,
-}
-
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DuplicateGroup {
-    pub hash: String,
-    pub size: u64,
-    pub count: usize,
-    pub total_wasted: u64,
-    pub paths: Vec<DuplicatePath>,
-}
 
 const MIN_DUP_FILE_SIZE: u64 = 64 * 1024;
 const MAX_DUP_CANDIDATES: usize = 500;
@@ -564,60 +415,7 @@ pub(crate) fn plan_cross_layer_duplicates(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn leaf(name: &str, size: u64, op: Op) -> FileTreeItem {
-        FileTreeItem {
-            name: name.to_string(),
-            size,
-            op,
-            ..Default::default()
-        }
-    }
-
-    fn node(name: &str, children: Vec<FileTreeItem>) -> FileTreeItem {
-        FileTreeItem {
-            name: name.to_string(),
-            children,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn final_filesystem_applies_layers_in_order() {
-        let layers = vec![
-            vec![
-                node(
-                    "app",
-                    vec![leaf("old.bin", 10, Op::None), leaf("keep.txt", 1, Op::None)],
-                ),
-                node(
-                    "cache",
-                    vec![leaf("a", 5, Op::None), leaf("b", 5, Op::None)],
-                ),
-                leaf("config.yml", 4, Op::None),
-            ],
-            vec![],
-            vec![
-                node("app", vec![leaf("old.bin", 0, Op::Removed)]),
-                leaf("cache", 0, Op::Removed),
-                node("cache", vec![leaf("c", 7, Op::None)]),
-                leaf("config.yml", 9, Op::Modified),
-            ],
-        ];
-        let fs = final_filesystem(&layers);
-        let view: Vec<(&str, u64, usize)> = fs
-            .iter()
-            .map(|(p, f)| (p.as_str(), f.size, f.layer))
-            .collect();
-        assert_eq!(
-            view,
-            [
-                ("app/keep.txt", 1, 0),
-                ("cache/c", 7, 2),
-                ("config.yml", 9, 2),
-            ]
-        );
-    }
+    use diving_model::final_filesystem;
 
     #[test]
     fn final_filesystem_opaque_marker_before_new_files() {
@@ -639,18 +437,6 @@ mod tests {
         assert_eq!(upper.len(), 1, "files are filed under the marker");
         let fs = final_filesystem(&[lower, upper]);
         assert_eq!(fs.keys().collect::<Vec<_>>(), ["cache/c"]);
-    }
-
-    #[test]
-    fn final_filesystem_strips_a_dot_root() {
-        let layers = vec![vec![node(
-            ".",
-            vec![node("etc", vec![leaf("hosts", 3, Op::None)])],
-        )]];
-        assert_eq!(
-            final_filesystem(&layers).keys().collect::<Vec<_>>(),
-            ["etc/hosts"]
-        );
     }
 
     #[test]

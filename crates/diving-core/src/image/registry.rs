@@ -1,4 +1,3 @@
-use super::image_ref::{platform_name, repository_path, ImageInfo, REGISTRY_LOCAL_FILE};
 use super::layer::{get_files_from_layer, ImageLayerInfo, TarIndex};
 use super::local::{read_oci_layout, LocalManifest, MANIFEST_ACCEPTS};
 use super::oci_image::{ImageConfig, ImageIndex, ImageManifest, ImageManifestLayer};
@@ -8,7 +7,6 @@ use super::registry_auth::{
 };
 use super::scan::compression_label;
 use crate::error::{Error, IoSnafu, JsonSnafu, RequestSnafu, ResponseJsonSnafu, Result};
-use crate::progress::{emit_progress, ProgressCallback, ProgressEvent};
 use crate::store::{
     save_blob_to_file, sha256_hex, sha256_hex_of_file, tmp_sibling_path, touch_blob_times,
     CacheStore,
@@ -16,6 +14,10 @@ use crate::store::{
 use crate::tl_info;
 use crate::trace::{clone_value_from_task_local, TRACE_ID};
 use chrono::{DateTime, Utc};
+use diving_model::{
+    emit_progress, platform_name, repository_path, ImageInfo, ProgressCallback, ProgressEvent,
+    REGISTRY_LOCAL_FILE,
+};
 use futures::StreamExt;
 use http::{Method, StatusCode};
 use lru::LruCache;
@@ -1424,7 +1426,7 @@ impl RegistryClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::image_ref::parse_image_info;
+    use diving_model::parse_image_info;
 
     #[test]
     fn docker_token_accepts_both_token_and_access_token() {

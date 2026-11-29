@@ -6,17 +6,18 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use bytesize::ByteSize;
-pub use diving_core::{
+#[cfg(not(target_arch = "wasm32"))]
+use diving_core::{InspectedPreview, encode_data_uri, inspect_file_preview};
+pub use diving_model::{
     ArchiveEntryPreview, ArchivePreviewMeta, ImagePreviewMeta, MediaPreviewMeta, PreviewField,
     StructuredPreviewMeta, StructuredSection,
 };
-use diving_core::{
-    DockerAnalyzeResult, DockerAnalyzeSummary, FileTreeItem, ImageDiff, ImageLayer,
-    InspectedPreview, LocalContainerImage, Op, REGISTRY_LOCAL_CONTAINER, REGISTRY_LOCAL_DOCKER,
-    REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN, Recommendation, RuntimeCompat,
-    detect_code_language as core_detect_code_language, encode_data_uri, format_archive_text,
-    format_media_text, format_structured_text, inspect_file_preview, parse_image_info,
-    registry_host,
+use diving_model::{
+    DockerAnalyzeResult, DockerAnalyzeSummary, FilePreviewKind, FilePreviewResponse, FileTreeItem,
+    ImageDiff, ImageLayer, LocalContainerImage, Op, REGISTRY_LOCAL_CONTAINER,
+    REGISTRY_LOCAL_DOCKER, REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN, Recommendation,
+    RuntimeCompat, detect_code_language as core_detect_code_language, format_archive_text,
+    format_media_text, format_structured_text, parse_image_info, registry_host,
 };
 use serde::{Deserialize, Serialize};
 
@@ -898,14 +899,16 @@ pub fn flatten_file_tree(
     flatten_indexed_tree(&indexed, filter, expanded, collapsed)
 }
 
+const PREVIEW_HEX_BYTES_SHOWN: u64 = 2048;
+
 /// Decoded file preview body shown in the File Preview Sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilePreviewContent {
     Text {
         text: String,
         formatted_text: Option<String>,
-        language: Option<&'static str>,
-        compression: Option<&'static str>,
+        language: Option<String>,
+        compression: Option<String>,
         shown_bytes: u64,
         total_size: u64,
         truncated: bool,
@@ -952,6 +955,112 @@ pub enum FilePreviewContent {
         truncated: bool,
     },
     Empty,
+}
+
+impl FilePreviewContent {
+    /// Converts a `/api/file-preview` JSON payload and optional fetched raster `data:` URI
+    /// into [`FilePreviewContent`].
+    pub fn from_response(resp: FilePreviewResponse, image_data_uri: Option<String>) -> Self {
+        let fallback_hex = |content: String, size: u64, truncated: bool| Self::BinaryHex {
+            hex_dump: content,
+            shown_bytes: size.min(PREVIEW_HEX_BYTES_SHOWN),
+            total_size: size,
+            truncated,
+        };
+        match resp.kind {
+            FilePreviewKind::Empty => Self::Empty,
+            FilePreviewKind::Text => Self::Text {
+                shown_bytes: resp.content.len() as u64,
+                text: resp.content,
+                formatted_text: resp.formatted_content,
+                language: resp.language,
+                compression: resp.compression,
+                total_size: resp.size,
+                truncated: resp.truncated,
+            },
+            FilePreviewKind::Svg => {
+                if let Some(meta) = resp.image {
+                    Self::Svg {
+                        meta,
+                        source: resp.content,
+                        formatted_source: resp.formatted_content,
+                        total_size: resp.size,
+                    }
+                } else {
+                    Self::Text {
+                        shown_bytes: resp.content.len() as u64,
+                        text: resp.content,
+                        formatted_text: resp.formatted_content,
+                        language: Some(resp.language.unwrap_or_else(|| "xml".to_owned())),
+                        compression: None,
+                        total_size: resp.size,
+                        truncated: resp.truncated,
+                    }
+                }
+            }
+            FilePreviewKind::Image => {
+                let shown_bytes = resp.size.min(PREVIEW_HEX_BYTES_SHOWN);
+                if let Some(meta) = resp.image {
+                    Self::Image {
+                        meta,
+                        data_uri: image_data_uri,
+                        hex_dump: resp.content,
+                        shown_bytes,
+                        total_size: resp.size,
+                        truncated: resp.truncated,
+                    }
+                } else {
+                    fallback_hex(resp.content, resp.size, resp.truncated)
+                }
+            }
+            FilePreviewKind::Archive => {
+                let shown_bytes = resp.size.min(PREVIEW_HEX_BYTES_SHOWN);
+                if let Some(meta) = resp.archive {
+                    let report_text = format_archive_text(&meta);
+                    Self::Archive {
+                        meta,
+                        report_text,
+                        hex_dump: resp.content,
+                        shown_bytes,
+                        total_size: resp.size,
+                    }
+                } else {
+                    fallback_hex(resp.content, resp.size, resp.truncated)
+                }
+            }
+            FilePreviewKind::Structured => {
+                let shown_bytes = resp.size.min(PREVIEW_HEX_BYTES_SHOWN);
+                if let Some(meta) = resp.structured {
+                    let report_text = format_structured_text(&meta);
+                    Self::Structured {
+                        meta,
+                        report_text,
+                        hex_dump: resp.content,
+                        shown_bytes,
+                        total_size: resp.size,
+                    }
+                } else {
+                    fallback_hex(resp.content, resp.size, resp.truncated)
+                }
+            }
+            FilePreviewKind::Media => {
+                let shown_bytes = resp.size.min(PREVIEW_HEX_BYTES_SHOWN);
+                if let Some(meta) = resp.media {
+                    let report_text = format_media_text(&meta, resp.size);
+                    Self::Media {
+                        meta,
+                        report_text,
+                        hex_dump: resp.content,
+                        shown_bytes,
+                        total_size: resp.size,
+                    }
+                } else {
+                    fallback_hex(resp.content, resp.size, resp.truncated)
+                }
+            }
+            FilePreviewKind::Binary => fallback_hex(resp.content, resp.size, resp.truncated),
+        }
+    }
 }
 
 /// Maps filenames and extensions to `nsh_base::editor` syntax highlight names.
@@ -1012,6 +1121,7 @@ pub fn symlink_preview_content(link: &str, lang: UiLang) -> FilePreviewContent {
 }
 
 /// Classifies a file entry (distinguishing symlinks first) for the File Preview Sheet.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn classify_file_entry(
     path: &str,
     link: &str,
@@ -1026,12 +1136,14 @@ pub fn classify_file_entry(
     classify_file_preview(path, bytes, total_size)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn build_hex_preview(bytes: &[u8]) -> (String, u64) {
     let slice = &bytes[..bytes.len().min(8 * 1024)];
     (format_hex_dump(slice), slice.len() as u64)
 }
 
 /// Classifies raw file bytes read from a layer tar into rich previews, UTF-8 text, hex dump, or empty.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn classify_file_preview(path: &str, bytes: &[u8], total_size: u64) -> FilePreviewContent {
     match inspect_file_preview(path, bytes, total_size) {
         InspectedPreview::Empty => FilePreviewContent::Empty,
@@ -1102,8 +1214,8 @@ pub fn classify_file_preview(path: &str, bytes: &[u8], total_size: u64) -> FileP
         } => FilePreviewContent::Text {
             text,
             formatted_text,
-            language,
-            compression,
+            language: language.map(str::to_owned),
+            compression: compression.map(str::to_owned),
             shown_bytes,
             total_size,
             truncated,
@@ -1293,6 +1405,8 @@ pub fn format_runtime_compat(rc: &RuntimeCompat, lang: UiLang) -> Option<(String
 
 #[cfg(test)]
 mod tests {
+    use diving_model::LocalRuntime;
+
     use super::*;
 
     fn file(name: &str, size: u64, op: Op) -> FileTreeItem {
@@ -1411,6 +1525,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn classify_file_preview_handles_text_binary_and_empty() {
         assert_eq!(
@@ -1424,7 +1539,7 @@ mod tests {
             FilePreviewContent::Text {
                 text: "FROM alpine:3.20\n".to_owned(),
                 formatted_text: None,
-                language: Some("Dockerfile"),
+                language: Some("Dockerfile".to_owned()),
                 compression: None,
                 shown_bytes: 17,
                 total_size: 17,
@@ -1542,6 +1657,7 @@ mod tests {
         assert_eq!(expanded_rows[2].key, "bundle/chunks/b.js");
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn classify_file_preview_handles_truncated_utf8_boundary() {
         // 131_071 ASCII bytes + first byte of a 3-byte CJK character = 131_072 bytes (128 KiB slice).
@@ -1566,6 +1682,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn classify_file_entry_distinguishes_symlinks() {
         let preview =
@@ -1598,6 +1715,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn classify_file_preview_handles_images_svg_json_and_elf() {
         let mut png = Vec::new();
@@ -1657,7 +1775,7 @@ mod tests {
                 language,
                 ..
             } => {
-                assert_eq!(language, Some("javascript"));
+                assert_eq!(language.as_deref(), Some("javascript"));
                 assert_eq!(text.as_bytes(), min_js);
                 assert!(formatted_text.as_deref().unwrap().contains('\n'));
             }
@@ -1671,7 +1789,7 @@ mod tests {
                 language,
                 ..
             } => {
-                assert_eq!(language, Some("json"));
+                assert_eq!(language.as_deref(), Some("json"));
                 assert!(
                     formatted_text
                         .as_deref()
@@ -1913,7 +2031,7 @@ mod tests {
 
         let mut images = vec![
             LocalContainerImage {
-                runtime: diving_core::LocalRuntime::Container,
+                runtime: LocalRuntime::Container,
                 repository: "debian".to_owned(),
                 tag: "bookworm-slim".to_owned(),
                 id: "7b140f374b28".to_owned(),
@@ -1923,7 +2041,7 @@ mod tests {
                 created_at: Some(1_783_900_800),
             },
             LocalContainerImage {
-                runtime: diving_core::LocalRuntime::Container,
+                runtime: LocalRuntime::Container,
                 repository: "mysql".to_owned(),
                 tag: "8.4".to_owned(),
                 id: "24989179f588".to_owned(),
@@ -1933,7 +2051,7 @@ mod tests {
                 created_at: None,
             },
             LocalContainerImage {
-                runtime: diving_core::LocalRuntime::Container,
+                runtime: LocalRuntime::Container,
                 repository: "alpine/helm".to_owned(),
                 tag: "3.16.2".to_owned(),
                 id: "a19a2968fd67".to_owned(),
@@ -2021,5 +2139,234 @@ mod tests {
         assert!(!is_registry_auth_or_tls_error(
             "docker images failed: daemon not running"
         ));
+    }
+
+    #[test]
+    fn from_response_maps_all_file_preview_kinds() {
+        assert_eq!(
+            FilePreviewContent::from_response(
+                FilePreviewResponse {
+                    kind: FilePreviewKind::Empty,
+                    ..Default::default()
+                },
+                None,
+            ),
+            FilePreviewContent::Empty
+        );
+
+        assert_eq!(
+            FilePreviewContent::from_response(
+                FilePreviewResponse {
+                    size: 14,
+                    binary: false,
+                    truncated: false,
+                    content: "{\"ok\":true}\n".to_owned(),
+                    kind: FilePreviewKind::Text,
+                    language: Some("json".to_owned()),
+                    compression: Some("gzip".to_owned()),
+                    formatted_content: Some("{\n  \"ok\": true\n}".to_owned()),
+                    ..Default::default()
+                },
+                None,
+            ),
+            FilePreviewContent::Text {
+                text: "{\"ok\":true}\n".to_owned(),
+                formatted_text: Some("{\n  \"ok\": true\n}".to_owned()),
+                language: Some("json".to_owned()),
+                compression: Some("gzip".to_owned()),
+                shown_bytes: 12,
+                total_size: 14,
+                truncated: false,
+            }
+        );
+
+        let svg_meta = ImagePreviewMeta {
+            format: "SVG".to_owned(),
+            mime: "image/svg+xml".to_owned(),
+            width: Some(24),
+            height: Some(24),
+            detail: None,
+        };
+        assert_eq!(
+            FilePreviewContent::from_response(
+                FilePreviewResponse {
+                    size: 12,
+                    content: "<svg></svg>".to_owned(),
+                    kind: FilePreviewKind::Svg,
+                    formatted_content: Some("<svg />\n".to_owned()),
+                    image: Some(svg_meta.clone()),
+                    ..Default::default()
+                },
+                None,
+            ),
+            FilePreviewContent::Svg {
+                meta: svg_meta,
+                source: "<svg></svg>".to_owned(),
+                formatted_source: Some("<svg />\n".to_owned()),
+                total_size: 12,
+            }
+        );
+
+        let png_meta = ImagePreviewMeta {
+            format: "PNG".to_owned(),
+            mime: "image/png".to_owned(),
+            width: Some(32),
+            height: Some(16),
+            detail: Some("8-bit RGBA".to_owned()),
+        };
+        assert_eq!(
+            FilePreviewContent::from_response(
+                FilePreviewResponse {
+                    size: 4096,
+                    binary: true,
+                    truncated: false,
+                    content: "hex-png".to_owned(),
+                    kind: FilePreviewKind::Image,
+                    image: Some(png_meta.clone()),
+                    ..Default::default()
+                },
+                Some("data:image/png;base64,AAAA".to_owned()),
+            ),
+            FilePreviewContent::Image {
+                meta: png_meta,
+                data_uri: Some("data:image/png;base64,AAAA".to_owned()),
+                hex_dump: "hex-png".to_owned(),
+                shown_bytes: 2048,
+                total_size: 4096,
+                truncated: false,
+            }
+        );
+
+        let arch_meta = ArchivePreviewMeta {
+            format: "TAR".to_owned(),
+            total_entries: 1,
+            total_uncompressed_size: 512,
+            truncated_entries: false,
+            entries: vec![ArchiveEntryPreview {
+                path: "etc/hosts".to_owned(),
+                size: 512,
+                compressed_size: None,
+                mode: "-rw-r--r--".to_owned(),
+                is_dir: false,
+            }],
+        };
+        match FilePreviewContent::from_response(
+            FilePreviewResponse {
+                size: 1024,
+                binary: true,
+                content: "hex-tar".to_owned(),
+                kind: FilePreviewKind::Archive,
+                archive: Some(arch_meta.clone()),
+                ..Default::default()
+            },
+            None,
+        ) {
+            FilePreviewContent::Archive {
+                meta,
+                report_text,
+                hex_dump,
+                shown_bytes,
+                total_size,
+            } => {
+                assert_eq!(meta, arch_meta);
+                assert!(report_text.contains("etc/hosts"));
+                assert_eq!(hex_dump, "hex-tar");
+                assert_eq!(shown_bytes, 1024);
+                assert_eq!(total_size, 1024);
+            }
+            other => panic!("expected Archive preview, got {other:?}"),
+        }
+
+        let struct_meta = StructuredPreviewMeta {
+            format: "ELF".to_owned(),
+            summary: "ELF64 executable".to_owned(),
+            fields: vec![PreviewField {
+                label: "Arch".to_owned(),
+                value: "aarch64".to_owned(),
+            }],
+            sections: vec![StructuredSection {
+                title: "NEEDED".to_owned(),
+                items: vec!["libc.so.6".to_owned()],
+            }],
+        };
+        match FilePreviewContent::from_response(
+            FilePreviewResponse {
+                size: 8192,
+                binary: true,
+                content: "hex-elf".to_owned(),
+                kind: FilePreviewKind::Structured,
+                structured: Some(struct_meta.clone()),
+                ..Default::default()
+            },
+            None,
+        ) {
+            FilePreviewContent::Structured {
+                meta,
+                report_text,
+                hex_dump,
+                shown_bytes,
+                total_size,
+            } => {
+                assert_eq!(meta, struct_meta);
+                assert!(report_text.contains("ELF64 executable"));
+                assert_eq!(hex_dump, "hex-elf");
+                assert_eq!(shown_bytes, 2048);
+                assert_eq!(total_size, 8192);
+            }
+            other => panic!("expected Structured preview, got {other:?}"),
+        }
+
+        let media_meta = MediaPreviewMeta {
+            media_type: "audio".to_owned(),
+            format: "MP3".to_owned(),
+            mime: "audio/mpeg".to_owned(),
+            detail: Some("44100 Hz".to_owned()),
+        };
+        match FilePreviewContent::from_response(
+            FilePreviewResponse {
+                size: 512,
+                binary: true,
+                content: "hex-mp3".to_owned(),
+                kind: FilePreviewKind::Media,
+                media: Some(media_meta.clone()),
+                ..Default::default()
+            },
+            None,
+        ) {
+            FilePreviewContent::Media {
+                meta,
+                report_text,
+                hex_dump,
+                shown_bytes,
+                total_size,
+            } => {
+                assert_eq!(meta, media_meta);
+                assert!(report_text.contains("MP3"));
+                assert_eq!(hex_dump, "hex-mp3");
+                assert_eq!(shown_bytes, 512);
+                assert_eq!(total_size, 512);
+            }
+            other => panic!("expected Media preview, got {other:?}"),
+        }
+
+        assert_eq!(
+            FilePreviewContent::from_response(
+                FilePreviewResponse {
+                    size: 5000,
+                    binary: true,
+                    truncated: true,
+                    content: "hex-bin".to_owned(),
+                    kind: FilePreviewKind::Binary,
+                    ..Default::default()
+                },
+                None,
+            ),
+            FilePreviewContent::BinaryHex {
+                hex_dump: "hex-bin".to_owned(),
+                shown_bytes: 2048,
+                total_size: 5000,
+                truncated: true,
+            }
+        );
     }
 }

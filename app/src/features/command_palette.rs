@@ -80,6 +80,7 @@ fn push_recent_items(
 }
 
 fn build_command_items(state: &AppState) -> Vec<CommandItem> {
+    let caps = state.service.capabilities();
     let lang = state.lang.get();
     let cur_appearance = state.appearance.get();
     let has_result = state.result.get().is_some();
@@ -87,6 +88,7 @@ fn build_command_items(state: &AppState) -> Vec<CommandItem> {
     let can_export_md = state.can_export_markdown();
     let recent = state.recent_images.get();
     let active_tab = state.active_tab.get();
+    let server_mcp_enabled = state.server_info.get().is_some_and(|info| info.mcp.enabled);
 
     let group_actions = t(lang, "cmd.group_actions");
     let group_tabs = t(lang, "cmd.group_tabs");
@@ -101,39 +103,56 @@ fn build_command_items(state: &AppState) -> Vec<CommandItem> {
 
     push_recent_items(&mut out, group_recent, &recent);
 
-    out.extend([
-        CommandItem::new("action:open_file", t(lang, "menu.open_local_file"))
-            .group(group_actions)
-            .keywords(["open", "tar", "oci", "file"])
-            .shortcut("mod+o"),
-        CommandItem::new("action:open_folder", t(lang, "action.open_folder"))
-            .group(group_actions)
-            .keywords(["open", "folder", "directory", "oci", "layout"]),
-        CommandItem::new("action:local_images", t(lang, "menu.browse_local_images"))
-            .group(group_actions)
-            .keywords(["docker", "podman", "local", "container"])
-            .shortcut("mod+shift+o"),
+    if caps.local_file_picker {
+        out.extend([
+            CommandItem::new("action:open_file", t(lang, "menu.open_local_file"))
+                .group(group_actions)
+                .keywords(["open", "tar", "oci", "file"])
+                .shortcut("mod+o"),
+            CommandItem::new("action:open_folder", t(lang, "action.open_folder"))
+                .group(group_actions)
+                .keywords(["open", "folder", "directory", "oci", "layout"]),
+        ]);
+    }
+    if caps.local_runtimes {
+        out.push(
+            CommandItem::new("action:local_images", t(lang, "menu.browse_local_images"))
+                .group(group_actions)
+                .keywords(["docker", "podman", "local", "container"])
+                .shortcut("mod+shift+o"),
+        );
+    }
+
+    out.push(
         CommandItem::new("action:compare", t(lang, "menu.compare_with"))
             .group(group_actions)
             .keywords(["diff", "compare", "delta"])
             .shortcut("mod+d"),
-        CommandItem::new("action:registries", t(lang, "menu.registries"))
-            .group(group_actions)
-            .keywords([
-                "registry",
-                "registries",
-                "auth",
-                "login",
-                "harbor",
-                "token",
-                "headers",
-                "tls",
-                "仓库",
-                "认证",
-                "登录",
-                "请求头",
-            ])
-            .shortcut("mod+,"),
+    );
+
+    if caps.registry_settings {
+        out.push(
+            CommandItem::new("action:registries", t(lang, "menu.registries"))
+                .group(group_actions)
+                .keywords([
+                    "registry",
+                    "registries",
+                    "auth",
+                    "login",
+                    "harbor",
+                    "token",
+                    "headers",
+                    "tls",
+                    "仓库",
+                    "认证",
+                    "登录",
+                    "请求头",
+                ])
+                .shortcut("mod+,"),
+        );
+    }
+
+    out.extend([
         CommandItem::new("action:focus_search", t(lang, "cmd.focus_search"))
             .group(group_actions)
             .keywords(["search", "image", "focus"])
@@ -164,73 +183,96 @@ fn build_command_items(state: &AppState) -> Vec<CommandItem> {
             .group(group_actions)
             .keywords(["home", "landing", "new"])
             .shortcut("mod+n"),
-        CommandItem::new("action:clear_cache", t(lang, "cmd.clear_cache"))
-            .group(group_actions)
-            .keywords(["clean", "cache", "gc"]),
     ]);
 
-    let upd_label = state.update_menu_label(lang);
-    let upd_phase = state.update_phase.get();
-    let upd_busy = matches!(
-        upd_phase,
-        UpdatePhase::Checking | UpdatePhase::Downloading { .. } | UpdatePhase::Installing { .. }
-    );
-    match upd_phase {
-        UpdatePhase::Available { version, .. }
-        | UpdatePhase::Failed {
-            version: Some(version),
-            ..
-        } => {
-            out.push(
-                CommandItem::new("action:install_update", upd_label)
-                    .group(group_actions)
-                    .keywords([
-                        "update".to_owned(),
-                        "upgrade".to_owned(),
-                        "restart".to_owned(),
-                        "release".to_owned(),
-                        version,
-                    ]),
-            );
-            out.push(
-                CommandItem::new("action:skip_update", t(lang, "update.action_skip"))
-                    .group(group_actions)
-                    .keywords(["update", "skip", "ignore"]),
-            );
-            out.push(
-                CommandItem::new("action:check_updates", t(lang, "menu.check_updates"))
-                    .group(group_actions)
-                    .keywords(["update", "check", "version", "release"]),
-            );
-        }
-        UpdatePhase::ReadyToRestart { .. } => {
-            out.push(
-                CommandItem::new("action:relaunch_update", upd_label)
-                    .group(group_actions)
-                    .keywords(["update", "restart", "relaunch"]),
-            );
-        }
-        _ => {
-            out.push(
-                CommandItem::new("action:check_updates", upd_label)
-                    .group(group_actions)
-                    .keywords(["update", "check", "version", "release"])
-                    .disabled(upd_busy),
-            );
-            if let Some(skipped) = state.update_skipped.get() {
+    if caps.cache_cleanup {
+        out.push(
+            CommandItem::new("action:clear_cache", t(lang, "cmd.clear_cache"))
+                .group(group_actions)
+                .keywords(["clean", "cache", "gc"]),
+        );
+    }
+    if caps.web_mcp_guide && server_mcp_enabled {
+        out.push(
+            CommandItem::new("action:mcp_guide", t(lang, "mcp.title"))
+                .group(group_actions)
+                .keywords(["mcp", "claude", "cursor", "ai", "agent"]),
+        );
+    }
+    if caps.web_api_token && (state.api_token_required.get() || state.api_token.get().is_some()) {
+        out.push(
+            CommandItem::new("action:api_token", t(lang, "api_token.button"))
+                .group(group_actions)
+                .keywords(["api", "token", "auth", "bearer"]),
+        );
+    }
+
+    if caps.self_updater {
+        let upd_label = state.update_menu_label(lang);
+        let upd_phase = state.update_phase.get();
+        let upd_busy = matches!(
+            upd_phase,
+            UpdatePhase::Checking
+                | UpdatePhase::Downloading { .. }
+                | UpdatePhase::Installing { .. }
+        );
+        match upd_phase {
+            UpdatePhase::Available { version, .. }
+            | UpdatePhase::Failed {
+                version: Some(version),
+                ..
+            } => {
                 out.push(
-                    CommandItem::new(
-                        "action:resume_updates",
-                        tf(lang, "update.action_resume", &[&skipped]),
-                    )
-                    .group(group_actions)
-                    .keywords([
-                        "update".to_owned(),
-                        "resume".to_owned(),
-                        "unskip".to_owned(),
-                        skipped,
-                    ]),
+                    CommandItem::new("action:install_update", upd_label)
+                        .group(group_actions)
+                        .keywords([
+                            "update".to_owned(),
+                            "upgrade".to_owned(),
+                            "restart".to_owned(),
+                            "release".to_owned(),
+                            version,
+                        ]),
                 );
+                out.push(
+                    CommandItem::new("action:skip_update", t(lang, "update.action_skip"))
+                        .group(group_actions)
+                        .keywords(["update", "skip", "ignore"]),
+                );
+                out.push(
+                    CommandItem::new("action:check_updates", t(lang, "menu.check_updates"))
+                        .group(group_actions)
+                        .keywords(["update", "check", "version", "release"]),
+                );
+            }
+            UpdatePhase::ReadyToRestart { .. } => {
+                out.push(
+                    CommandItem::new("action:relaunch_update", upd_label)
+                        .group(group_actions)
+                        .keywords(["update", "restart", "relaunch"]),
+                );
+            }
+            _ => {
+                out.push(
+                    CommandItem::new("action:check_updates", upd_label)
+                        .group(group_actions)
+                        .keywords(["update", "check", "version", "release"])
+                        .disabled(upd_busy),
+                );
+                if let Some(skipped) = state.update_skipped.get() {
+                    out.push(
+                        CommandItem::new(
+                            "action:resume_updates",
+                            tf(lang, "update.action_resume", &[&skipped]),
+                        )
+                        .group(group_actions)
+                        .keywords([
+                            "update".to_owned(),
+                            "resume".to_owned(),
+                            "unskip".to_owned(),
+                            skipped,
+                        ]),
+                    );
+                }
             }
         }
     }
@@ -275,12 +317,13 @@ fn execute_command(state: &AppState, id: &str) {
         return;
     }
 
+    let caps = state.service.capabilities();
     match id {
-        "action:open_file" => state.open_local_file_dialog(),
-        "action:open_folder" => state.open_local_folder(),
-        "action:local_images" => state.open_local_picker(),
+        "action:open_file" if caps.local_file_picker => state.open_local_file_dialog(),
+        "action:open_folder" if caps.local_file_picker => state.open_local_folder(),
+        "action:local_images" if caps.local_runtimes => state.open_local_picker(),
         "action:compare" => state.open_compare_dialog(),
-        "action:registries" => state.open_registry_settings(),
+        "action:registries" if caps.registry_settings => state.open_registry_settings(),
         "action:focus_search" => state.focus_search_input(),
         "action:provenance" => state.open_provenance_search(),
         "action:reanalyze" => state.reanalyze_current_image(),
@@ -292,12 +335,14 @@ fn execute_command(state: &AppState, id: &str) {
             }
         }
         "action:export_json" => state.export_json_report(),
-        "action:clear_cache" => state.clear_cache(),
-        "action:check_updates" => state.check_for_updates(),
-        "action:install_update" => state.start_update(),
-        "action:skip_update" => state.skip_available_update(),
-        "action:resume_updates" => state.resume_skipped_update(),
-        "action:relaunch_update" => state.relaunch_after_update(),
+        "action:clear_cache" if caps.cache_cleanup => state.clear_cache(),
+        "action:mcp_guide" if caps.web_mcp_guide => state.open_mcp_guide(),
+        "action:api_token" if caps.web_api_token => state.open_api_token_modal(false),
+        "action:check_updates" if caps.self_updater => state.check_for_updates(),
+        "action:install_update" if caps.self_updater => state.start_update(),
+        "action:skip_update" if caps.self_updater => state.skip_available_update(),
+        "action:resume_updates" if caps.self_updater => state.resume_skipped_update(),
+        "action:relaunch_update" if caps.self_updater => state.relaunch_after_update(),
         "action:home" => state.navigate_home(),
         "action:toggle_sidebar" => state.toggle_app_sidebar(),
         "tab:files" => switch_tab(state, InspectorTab::FileTree),

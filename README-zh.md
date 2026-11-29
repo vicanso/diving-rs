@@ -58,7 +58,7 @@ https://github.com/user-attachments/assets/fd78f12f-468c-4c63-9b37-f8e23ee5762d
 - **Windows（`x86_64` / `aarch64`）**：`Diving-windows-<arch>.zip` / `Diving-windows-<arch>-setup.exe`
 - **Linux（`x86_64` / `aarch64`）**：`Diving-linux-<arch>.tar.gz`
 
-或从源码本地运行与打包（需安装 [NSH](https://nsh.dev) `0.7.0`）：
+或从源码本地运行与打包（需安装 [NSH](https://nsh.dev) `0.7.2`）：
 
 ```bash
 make dev-app         # 在 macOS 上原生启动 Diving Desktop
@@ -120,7 +120,7 @@ diving redis:alpine --feishu-webhook HOOK_ID --feishu-secret SECRET --public-url
 
 ### 3. Web 与 MCP 服务端
 
-通过 Docker 部署带 React 前端的 HTTP 服务、REST API、Streamable HTTP MCP 端点（`/mcp`）与仓库 Webhook 接收器（或直接运行 `diving-web --listen 0.0.0.0:8080`）：
+通过 Docker 部署带 NSH Web 前端的 HTTP 服务、REST API、Streamable HTTP MCP 端点（`/mcp`）与仓库 Webhook 接收器（或直接运行 `diving-web --listen 0.0.0.0:8080`）：
 
 ```bash
 mkdir -p $PWD/diving && chown -R 1000:1000 $PWD/diving

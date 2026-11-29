@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use diving_core::Op;
+use diving_model::Op;
 use nsh_core::prelude::*;
 
 use crate::domain::{AppState, FileProvenanceHit, format_bytes, search_file_provenance};

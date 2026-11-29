@@ -8,12 +8,11 @@ use axum::{routing::get, Json, Router};
 use diving_core::{
     inspect_file_preview, is_safe_blob_id, parse_image_info, preview_read_limit,
     resolve_explicit_credentials, to_diff_markdown, to_markdown, to_summary_markdown,
-    AnalyzeOptions, ArchivePreviewMeta, Error as CoreError, ImagePreview, ImagePreviewMeta,
-    InspectedPreview, Lang, MediaPreviewMeta, PreviewOptions, StructuredPreviewMeta,
-    REGISTRY_LOCAL_FILE,
+    AnalyzeOptions, Error as CoreError, FilePreviewKind, FilePreviewResponse, ImagePreview,
+    InspectedPreview, Lang, PreviewOptions, REGISTRY_LOCAL_FILE,
 };
 use futures::stream;
-use http::{header, StatusCode, Uri};
+use http::{header, HeaderMap, StatusCode, Uri};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tower_http::compression::CompressionLayer;
@@ -232,45 +231,6 @@ const PREVIEW_TEXT_BYTES: u64 = 256 * 1024;
 /// How much of a binary file the hex view shows.
 const PREVIEW_HEX_BYTES: usize = 2048;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum FilePreviewKind {
-    Empty,
-    Text,
-    Image,
-    Svg,
-    Media,
-    Archive,
-    Structured,
-    Binary,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FilePreview {
-    size: u64,
-    binary: bool,
-    /// Whether `content` (or inspected prefix) covers less than the whole file.
-    truncated: bool,
-    /// The text / SVG markup, or a hex dump of the first bytes of a binary file.
-    content: String,
-    kind: FilePreviewKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    language: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    compression: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    formatted_content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    image: Option<ImagePreviewMeta>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    media: Option<MediaPreviewMeta>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    archive: Option<ArchivePreviewMeta>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    structured: Option<StructuredPreviewMeta>,
-}
-
 /// Classic `hexdump -C` layout: offset, 16 bytes in two groups, ASCII.
 fn hex_dump(bytes: &[u8]) -> String {
     let mut out = String::new();
@@ -306,13 +266,13 @@ fn binary_hex_content(head: &[u8]) -> String {
 }
 
 #[cfg(test)]
-fn build_preview(head: &[u8], size: u64) -> FilePreview {
+fn build_preview(head: &[u8], size: u64) -> FilePreviewResponse {
     build_preview_for_path("", head, size)
 }
 
-fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePreview {
+fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePreviewResponse {
     match inspect_file_preview(file_path, head, size) {
-        InspectedPreview::Empty => FilePreview {
+        InspectedPreview::Empty => FilePreviewResponse {
             size,
             binary: false,
             truncated: false,
@@ -326,7 +286,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             archive: None,
             structured: None,
         },
-        InspectedPreview::Image { meta, truncated } => FilePreview {
+        InspectedPreview::Image { meta, truncated } => FilePreviewResponse {
             size,
             binary: true,
             truncated,
@@ -345,13 +305,13 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             source,
             formatted_source,
             truncated,
-        } => FilePreview {
+        } => FilePreviewResponse {
             size,
             binary: false,
             truncated,
             content: source,
             kind: FilePreviewKind::Svg,
-            language: Some("xml"),
+            language: Some("xml".to_owned()),
             compression: None,
             formatted_content: formatted_source,
             image: Some(meta),
@@ -359,7 +319,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             archive: None,
             structured: None,
         },
-        InspectedPreview::Media { meta, truncated } => FilePreview {
+        InspectedPreview::Media { meta, truncated } => FilePreviewResponse {
             size,
             binary: true,
             truncated,
@@ -373,7 +333,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             archive: None,
             structured: None,
         },
-        InspectedPreview::Archive { meta } => FilePreview {
+        InspectedPreview::Archive { meta } => FilePreviewResponse {
             size,
             binary: true,
             truncated: meta.truncated_entries,
@@ -387,7 +347,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             archive: Some(meta),
             structured: None,
         },
-        InspectedPreview::Structured { meta } => FilePreview {
+        InspectedPreview::Structured { meta } => FilePreviewResponse {
             size,
             binary: true,
             truncated: (head.len() as u64) < size,
@@ -408,14 +368,14 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             compression,
             truncated,
             ..
-        } => FilePreview {
+        } => FilePreviewResponse {
             size,
             binary: false,
             truncated,
             content: text,
             kind: FilePreviewKind::Text,
-            language,
-            compression,
+            language: language.map(str::to_owned),
+            compression: compression.map(str::to_owned),
             formatted_content: formatted_text,
             image: None,
             media: None,
@@ -424,7 +384,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
         },
         InspectedPreview::Binary { .. } => {
             let shown = &head[..head.len().min(PREVIEW_HEX_BYTES)];
-            FilePreview {
+            FilePreviewResponse {
                 size,
                 binary: true,
                 truncated: (shown.len() as u64) < size,
@@ -448,7 +408,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
 async fn preview_file(
     State(state): State<Arc<WebState>>,
     Query(params): Query<GetFileParams>,
-) -> JSONResult<FilePreview> {
+) -> JSONResult<FilePreviewResponse> {
     let analyzer = state.analyzer.clone();
     let digest = params.digest;
     let media_type = params.media_type;
@@ -457,7 +417,7 @@ async fn preview_file(
         preview_read_limit(&file_path).min(state.max_download_file_size.max(PREVIEW_TEXT_BYTES));
     let use_cached = is_safe_blob_id(&digest) && analyzer.has_layer_blob(&digest);
     let local_archive = local_file_archive(params.image.as_deref());
-    let preview = tokio::task::spawn_blocking(move || -> HTTPResult<FilePreview> {
+    let preview = tokio::task::spawn_blocking(move || -> HTTPResult<FilePreviewResponse> {
         let (head, size) = match (use_cached, local_archive) {
             (false, Some(archive_path)) => analyzer.read_local_file_head(
                 &archive_path,
@@ -554,12 +514,12 @@ async fn get_file(
         .into_response())
 }
 
-async fn serve(uri: Uri) -> StaticFile {
-    let mut filename = &uri.path()[1..];
+async fn serve(uri: Uri, headers: HeaderMap) -> StaticFile {
+    let mut filename = uri.path().trim_start_matches('/');
     if filename.is_empty() {
         filename = "index.html";
     }
-    get_static_file(filename)
+    get_static_file(filename, &headers)
 }
 
 #[cfg(test)]
@@ -603,7 +563,7 @@ mod tests {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none"><rect width="24" height="24"/><circle cx="12" cy="12" r="8"/></g></svg>"#;
         let svg_preview = build_preview_for_path("icons/box.svg", svg, svg.len() as u64);
         assert_eq!(svg_preview.kind, FilePreviewKind::Svg);
-        assert_eq!(svg_preview.language, Some("xml"));
+        assert_eq!(svg_preview.language.as_deref(), Some("xml"));
         assert!(!svg_preview.binary);
         assert!(svg_preview
             .formatted_content
@@ -615,7 +575,7 @@ mod tests {
         let js_preview =
             build_preview_for_path("static/app.module.js", min_js, min_js.len() as u64);
         assert_eq!(js_preview.kind, FilePreviewKind::Text);
-        assert_eq!(js_preview.language, Some("javascript"));
+        assert_eq!(js_preview.language.as_deref(), Some("javascript"));
         assert_eq!(js_preview.content.as_bytes(), min_js);
         assert!(js_preview
             .formatted_content
@@ -627,7 +587,7 @@ mod tests {
         let json_preview =
             build_preview_for_path("static/version.json", json_bytes, json_bytes.len() as u64);
         assert_eq!(json_preview.kind, FilePreviewKind::Text);
-        assert_eq!(json_preview.language, Some("json"));
+        assert_eq!(json_preview.language.as_deref(), Some("json"));
         assert!(json_preview
             .formatted_content
             .as_deref()

@@ -1,10 +1,8 @@
-use crate::diff::ImageDiff;
-use crate::i18n::{fill, tr, Lang};
-use crate::image::{DockerAnalyzeResult, DockerAnalyzeSummary};
-use crate::recommend::{
-    gate_violations, SEVERITY_HIGH, SEVERITY_INFO, SEVERITY_LOW, SEVERITY_MEDIUM,
-};
 use bytesize::ByteSize;
+use diving_model::{
+    fill, gate_violations, tr, DockerAnalyzeResult, DockerAnalyzeSummary, ImageDiff, Lang,
+    SEVERITY_HIGH, SEVERITY_INFO, SEVERITY_LOW, SEVERITY_MEDIUM,
+};
 use serde::{Deserialize, Serialize};
 
 /// Severity threshold for [`GateConfig::fail_on_severity`].
@@ -180,7 +178,7 @@ pub fn gate_verdict_md(failures: &[GateFailure], lang: Lang) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recommend::Recommendation;
+    use diving_model::Recommendation;
 
     fn failed_keys(result: &DockerAnalyzeResult, config: &GateConfig) -> Vec<&'static str> {
         let summary = result.summary();

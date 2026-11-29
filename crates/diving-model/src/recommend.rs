@@ -12,9 +12,9 @@
 //! vulnerability scanning are out of scope here because they need new data
 //! collection.
 
+use crate::heuristics::{is_dev_artifact, is_pkg_cache, is_root_user, MIN_PKG_CACHE_BYTES};
 use crate::i18n::{self, Lang};
-use crate::image::{is_root_user, DockerAnalyzeResult, DockerAnalyzeSummary, FileTreeItem, Op};
-use crate::sensitive::{is_dev_artifact, is_pkg_cache, MIN_PKG_CACHE_BYTES};
+use crate::oci::{DockerAnalyzeResult, DockerAnalyzeSummary, FileTreeItem, Op};
 use bytesize::ByteSize;
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
@@ -1403,7 +1403,7 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::UnstrippedBinary;
+    use crate::oci::{SensitiveFileInfo, UnstrippedBinary};
 
     #[test]
     fn severity_at_least_follows_severity_order() {
@@ -1736,8 +1736,6 @@ mod tests {
 
     #[test]
     fn root_user_formats_and_world_readable_secrets_are_detected() {
-        use crate::image::SensitiveFileInfo;
-
         for user in ["", "0", "0:0", "root:root", "0:*", "root:*"] {
             let result = DockerAnalyzeResult {
                 user: user.to_string(),

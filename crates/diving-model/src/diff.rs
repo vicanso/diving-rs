@@ -9,8 +9,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::i18n::{self, Lang};
-use crate::image::{final_filesystem, normalize_arch, DockerAnalyzeResult, FinalFile, ImageLayer};
+use crate::image_ref::normalize_arch;
 use crate::markdown::{clip, icon};
+use crate::oci::{final_filesystem, DockerAnalyzeResult, FinalFile, ImageLayer};
 use crate::recommend::Recommendation;
 
 /// Files kept per change kind (largest first); the counts and byte totals
@@ -49,7 +50,7 @@ pub enum BaseLayerMode {
     Skip(usize),
 }
 
-/// Options controlling [`diff_images_with_options`] and [`crate::Analyzer::compute_diff`].
+/// Options controlling [`diff_images_with_options`] and `Analyzer::compute_diff`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiffOptions {
     pub base_layer_mode: BaseLayerMode,
@@ -78,7 +79,7 @@ impl DiffOptions {
 }
 
 /// Why base layers were (or were not) skipped for a diff.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BaseLayerSkipReason {
     #[default]
@@ -92,8 +93,8 @@ pub enum BaseLayerSkipReason {
 }
 
 /// The headline numbers of one side of the diff.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct DiffSide {
     pub name: String,
     pub arch: String,
@@ -111,8 +112,8 @@ pub struct DiffSide {
     pub stale_as_of: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct DiffLayer {
     /// 1-based, as numbered in that image's own report.
     pub layer: usize,
@@ -122,8 +123,8 @@ pub struct DiffLayer {
     pub unpack_size: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct FileChange {
     pub path: String,
     /// 0 for an added file.
@@ -133,17 +134,15 @@ pub struct FileChange {
     /// 1-based layer holding the copy: the target's for added and changed
     /// files, the base's for removed ones.
     pub layer: usize,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub base_mode: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub target_mode: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub base_link: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub target_link: String,
-    #[serde(default)]
     pub is_binary: bool,
-    #[serde(default)]
     pub content_changed: bool,
 }
 
@@ -163,8 +162,8 @@ impl FileChange {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ChangeSet {
     /// Every file of this kind.
     pub count: usize,
@@ -174,8 +173,8 @@ pub struct ChangeSet {
     pub files: Vec<FileChange>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct DirChange {
     /// `""` for files at the image root.
     pub path: String,
@@ -189,8 +188,8 @@ impl DirChange {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct KeyValueDiff {
     pub key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -199,15 +198,15 @@ pub struct KeyValueDiff {
     pub target: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ScalarChange<T> {
     pub base: T,
     pub target: T,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ConfigDiff {
     pub same: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,13 +221,13 @@ pub struct ConfigDiff {
     pub cmd: Option<ScalarChange<Vec<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_healthcheck: Option<ScalarChange<bool>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub added_ports: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed_ports: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub env_changes: Vec<KeyValueDiff>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub label_changes: Vec<KeyValueDiff>,
 }
 
@@ -252,8 +251,8 @@ impl ConfigDiff {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct RuntimeDiff {
     pub same: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -268,9 +267,9 @@ pub struct RuntimeDiff {
     pub issue: Option<ScalarChange<String>>,
     pub base_unstripped_count: usize,
     pub target_unstripped_count: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub added_unstripped: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed_unstripped: Vec<String>,
 }
 
@@ -291,7 +290,7 @@ impl RuntimeDiff {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ParityStatus {
     #[default]
@@ -300,8 +299,8 @@ pub enum ParityStatus {
     ConfigOrFileDrift,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ParitySummary {
     pub status: ParityStatus,
     pub expected_binary_changes: usize,
@@ -315,8 +314,8 @@ pub struct ParitySummary {
     pub runtime_changes: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ImageDiff {
     pub base: DiffSide,
     pub target: DiffSide,
@@ -947,7 +946,8 @@ pub fn diff_images_with_options(
 
 /// Compare `target` against `base` and hash common equal-size regular files
 /// via `hash_layer(side_is_target, layer, target_paths)`.
-pub(crate) fn diff_images_with_opener<F>(
+#[doc(hidden)]
+pub fn diff_images_with_opener<F>(
     base: &DockerAnalyzeResult,
     target: &DockerAnalyzeResult,
     opts: &DiffOptions,
@@ -1762,8 +1762,9 @@ fn push_more(md: &mut String, total: usize, lang: Lang) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::{FileTreeItem, Op};
-    use crate::{tr, UnstrippedBinary};
+    use crate::i18n::tr;
+    use crate::oci::{FileTreeItem, Op, UnstrippedBinary};
+    use serde_json::{from_str, to_string};
 
     fn leaf(name: &str, size: u64) -> FileTreeItem {
         FileTreeItem {
@@ -2429,5 +2430,23 @@ mod tests {
             format_changed_tags(&hardlink, &|k| tr(Lang::Zh, k).to_string()),
             " (`硬链: bin/old→bin/new`)"
         );
+    }
+
+    #[test]
+    fn image_diff_roundtrips_json() {
+        let base = DockerAnalyzeResult {
+            name: "app:v1".into(),
+            total_size: 100,
+            ..Default::default()
+        };
+        let target = DockerAnalyzeResult {
+            name: "app:v2".into(),
+            total_size: 200,
+            ..Default::default()
+        };
+        let diff = diff_images(&base, &target);
+        let encoded = to_string(&diff).unwrap();
+        let decoded: ImageDiff = from_str(&encoded).unwrap();
+        assert_eq!(decoded, diff);
     }
 }

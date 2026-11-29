@@ -22,8 +22,8 @@ pub use button::{
     ui_table_sort_header,
 };
 pub use code::{
-    ui_archive_viewer, ui_code_viewer, ui_diff_viewer, ui_hex_viewer, ui_image_stage,
-    ui_structured_viewer,
+    ui_archive_viewer, ui_code_snippet, ui_code_viewer, ui_diff_viewer, ui_hex_viewer,
+    ui_image_stage, ui_structured_viewer,
 };
 pub use controls::{
     SegmentOption, ui_borderless_select, ui_checkbox, ui_segmented, ui_select, ui_switch,
@@ -38,7 +38,7 @@ pub use gallery::{UiGallery, ui_gallery};
 pub use icons::{IconName, file_kind_icon, ui_file_icon, ui_icon, ui_spinner};
 pub use input::{
     InputEscape, InputSubmit, ui_bare_input_with_ref, ui_field, ui_input, ui_input_with_ref,
-    ui_password_input, ui_search_input, ui_search_input_with_escape,
+    ui_password_input, ui_password_input_with_submit, ui_search_input, ui_search_input_with_escape,
 };
 pub use motion::animate_layout_fast;
 pub use nsh_base::{SelectItem, theme};

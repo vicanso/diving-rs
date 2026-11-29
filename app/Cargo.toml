@@ -7,36 +7,41 @@ publish = false
 [workspace]
 
 [dependencies]
-nsh-core = "0.7.0"
-nsh-base = "0.7.0"
-env_logger = "0.11"
-diving-core = { path = "../crates/diving-core" }
-diving-app = { path = "../crates/diving-app" }
+nsh-core = "0.7.2"
+nsh-base = "0.7.2"
+diving-model = { path = "../crates/diving-model" }
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytesize = { version = "2.7.0", features = ["serde"] }
-chrono = "0.4.45"
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
-home = "0.5.12"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 log = "0.4"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
-ring = "0.17.14"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+chrono = { version = "0.4.45", features = ["clock"] }
+diving-core = { path = "../crates/diving-core" }
+diving-app = { path = "../crates/diving-app" }
+env_logger = "0.11"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+home = "0.5.12"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
+ring = "0.17.14"
 tar = { version = "0.4.46", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync", "time"] }
 zip = { version = "9.8.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.7.0", default-features = false, features = ["editor", "highlight", "svg", "net"] }
+nsh-platform-linux = { version = "0.7.2", default-features = false, features = ["editor", "highlight", "svg", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.7.0", default-features = false, features = ["editor", "highlight", "svg"] }
+nsh-platform-macos = { version = "0.7.2", default-features = false, features = ["editor", "highlight", "svg"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.7.0", default-features = false, features = ["editor", "highlight", "svg", "net"] }
+nsh-platform-windows = { version = "0.7.2", default-features = false, features = ["editor", "highlight", "svg", "net"] }
 
 [dev-dependencies]
-nsh-engine = { version = "0.7.0", default-features = false }
-nsh-testing = { version = "0.7.0", default-features = false }
+nsh-engine = { version = "0.7.2", default-features = false }
+nsh-testing = { version = "0.7.2", default-features = false }
 tempfile = "3.27.0"
 
 [profile.release]

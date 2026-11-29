@@ -1,11 +1,17 @@
 //! Read-only code, diff, image, archive, and structured binary viewers.
 
+use std::time::Duration;
+
 use nsh_base::{DiffLayout, diff_view, editor, theme};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
 use crate::domain::{ArchivePreviewMeta, StructuredPreviewMeta, format_bytes};
-use crate::ui::theme::{font_mono_family, radius_control, radius_inset};
+use crate::ui::button::{ButtonVariant, UiSize, ui_button};
+use crate::ui::icons::IconName;
+use crate::ui::theme::{
+    ambient_lang_signal, font_mono_family, localized_ui_label, radius_control, radius_inset,
+};
 
 /// Read-only syntax-highlighted code viewer (used for Dockerfile & text file preview).
 pub fn ui_code_viewer(
@@ -39,6 +45,80 @@ pub fn ui_code_viewer(
                 .accessibility_label(accessibility_label.into())
                 .flex_1(),
         )
+}
+
+/// Monospace copyable configuration/command snippet block with inline `Copy -> Copied` feedback.
+pub fn ui_code_snippet(
+    code: impl IntoReactive<SharedString>,
+    accessibility_label: impl Into<SharedString>,
+) -> impl IntoElement {
+    let code = code.into_reactive();
+    let code_text = code.clone();
+    let lang_sig = ambient_lang_signal();
+    let copied = signal(false);
+    let copy_seq = signal(0_u64);
+    let label: SharedString = accessibility_label.into();
+
+    view()
+        .w_full()
+        .px_3()
+        .py_2p5()
+        .rounded(radius_control)
+        .bg(move || theme().muted)
+        .border_1()
+        .border_color(move || theme().border)
+        .flex_row()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .label(label)
+        .child(
+            view().flex_1().min_w(px(0.0)).child(
+                text(move || code_text.get())
+                    .text_xs()
+                    .line_height(px(18.0))
+                    .font_family(font_mono_family())
+                    .text_color(move || theme().foreground),
+            ),
+        )
+        .child(view().flex_shrink_0().child(dynamic(move || {
+            let is_copied = copied.get();
+            let code_for_click = code.clone();
+            ui_button(
+                move || {
+                    if copied.get() {
+                        localized_ui_label(lang_sig, "Copied", "已复制")
+                    } else {
+                        localized_ui_label(lang_sig, "Copy", "复制")
+                    }
+                },
+                ButtonVariant::Outline,
+                UiSize::Xs,
+                Some(if is_copied {
+                    IconName::Check
+                } else {
+                    IconName::Copy
+                }),
+                false,
+                false,
+                move || {
+                    let payload = untracked(|| code_for_click.get()).as_str().to_owned();
+                    if payload.trim().is_empty() {
+                        return;
+                    }
+                    drop(set_clipboard(payload));
+                    let next_seq = copy_seq.get_untracked().wrapping_add(1);
+                    copy_seq.set(next_seq);
+                    copied.set(true);
+                    set_timeout(Duration::from_millis(1500), move || {
+                        if copy_seq.try_get() == Some(next_seq) {
+                            copied.try_set(false);
+                        }
+                    });
+                },
+            )
+            .into_element()
+        })))
 }
 
 /// Read-only hex dump viewer without redundant line numbers (hex rows already carry byte offsets).

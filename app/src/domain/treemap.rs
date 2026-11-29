@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use diving_core::{FileTreeItem, Op};
+use diving_model::{FileTreeItem, Op};
 
 /// Reconstructed node of the container's final visible filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]

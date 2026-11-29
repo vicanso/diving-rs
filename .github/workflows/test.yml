@@ -6,6 +6,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  NSH_VERSION: v0.7.2
   RUST_VERSION: "1.100.0"
 
 jobs:
@@ -15,24 +16,46 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: setup node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: yarn
-          cache-dependency-path: web/yarn.lock
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - name: install web build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm
+      - name: install NSH CLI (${{ env.NSH_VERSION }})
+        env:
+          NSH_PLATFORM: linux-x86_64
+        run: |
+          set -euo pipefail
+          asset="nsh-${NSH_PLATFORM}.tar.gz"
+          base_url="https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}"
+          dl_dir="${RUNNER_TEMP}/nsh-dl"
+          rm -rf "$dl_dir" "${RUNNER_TEMP}/nsh"
+          mkdir -p "$dl_dir"
+          curl -fsSL --retry 3 "${base_url}/${asset}" -o "${dl_dir}/${asset}"
+          curl -fsSL --retry 3 "${base_url}/${asset}.sha256" -o "${dl_dir}/${asset}.sha256"
+          (cd "$dl_dir" && sha256sum -c "${asset}.sha256")
+          tar -xzf "${dl_dir}/${asset}" -C "$RUNNER_TEMP"
+          rm -rf "$dl_dir"
+          echo "${RUNNER_TEMP}/nsh/bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/nsh/bin/nsh" --version
       # Verify core library and CLI binary compile without web assets.
       - name: check lib and cli without web assets
         run: cargo check -p diving-core && cargo check -p diving
-      # `yarn build` runs `tsc` first, so this is also the frontend
-      # type-check; the Rust web crate embeds the resulting crates/diving-web/dist/.
+      # Build the unified NSH Web UI (wasm32) from `app/` and stage `.br`
+      # assets into `crates/diving-web/dist/` for `rust-embed`.
       - name: build-web
         run: make build-web
+      - name: check app wasm32
+        run: |
+          cd app
+          cargo fmt --all -- --check
+          cargo clippy --lib --target wasm32-unknown-unknown -- -D warnings
       - name: fmt
         run: cargo fmt --all -- --check
       - name: clippy

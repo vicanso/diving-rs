@@ -1,19 +1,20 @@
 //! Guarantees the `dist/` directory embedded by `rust_embed`
 //! (see `src/dist.rs`, `#[folder = "dist/"]`) exists at compile time.
 //!
-//! The web frontend lives in `web/` and is compiled into `dist/` by
-//! `make build-web` (yarn). That output is `.gitignore`d, so a source-only
-//! `cargo build` without running `make build-web` has no `dist/`, and
-//! `#[derive(RustEmbed)]` would fail to compile. Drop in a minimal
-//! placeholder page when no real frontend build is present.
+//! The unified frontend lives in `app/` and is packaged for Web (wasm32) into
+//! `crates/diving-web/dist/` by `make build-web` (`nsh package --target web`).
+//! That output is `.gitignore`d, so a source-only `cargo build` without running
+//! `make build-web` has no `dist/`, and `#[derive(RustEmbed)]` would fail to
+//! compile. Drop in a minimal placeholder page when no real frontend build is
+//! present.
 //!
-//! This only affects the embedded React SPA: the JSON API (`/api/analyze`,
+//! This only affects the embedded NSH Web UI: the JSON API (`/api/analyze`,
 //! `/api/diff`, `/api/file`, `/api/latest-images`), `/mcp`, and
 //! `POST /api/webhook` still work until `make build-web` embeds the real UI.
 //!
 //! `diving-web` is not published to crates.io (`publish = false`); release
 //! binaries (`make build-web-bin`) and the `vicanso/diving` Docker image run
-//! `make build-web` beforehand so the full SPA is bundled.
+//! `make build-web` beforehand so the full NSH Web UI is bundled.
 
 use std::env;
 use std::fs;
@@ -52,15 +53,18 @@ fn main() {
     // Re-run when the frontend output appears or changes (e.g. after
     // `make build-web`) so the embedded assets stay in sync.
     println!("cargo:rerun-if-changed=dist");
+    println!("cargo:rerun-if-changed=dist/index.html");
+    println!("cargo:rerun-if-changed=dist/index.html.br");
     println!("cargo:rerun-if-changed=build.rs");
 
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
     let dist = Path::new(&manifest_dir).join("dist");
     let index = dist.join("index.html");
+    let index_br = dist.join("index.html.br");
 
-    // A real `make build-web` output (or a crates.io-bundled `dist/`) is
+    // A real `make build-web` output (either raw or pre-compressed `.br`) is
     // present — embed it untouched.
-    if index.exists() {
+    if index.exists() || index_br.exists() {
         return;
     }
 

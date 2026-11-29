@@ -1,14 +1,14 @@
 //! Runtime-compatibility analyzer.
 
 use super::layer::{get_file_content_from_layer, normalize_tar_path};
-use super::oci_image::{final_filesystem, FinalFile, ImageConfig};
-use super::{FileTreeItem, ImageLayer, Op};
+use super::oci_image::ImageConfig;
 use crate::store::{touch_blob_times, CacheStore};
+use diving_model::{final_filesystem, FileTreeItem, FinalFile, ImageLayer, Op};
+pub use diving_model::{RuntimeCompat, UnstrippedBinary};
 use goblin::container::Ctx;
 use goblin::elf::section_header::{SectionHeader, SHT_NOBITS};
 use goblin::elf::Elf;
 use goblin::strtab::Strtab;
-use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -18,22 +18,6 @@ const MIN_STRIP_CANDIDATE_BYTES: u64 = 1024 * 1024;
 const MAX_STRIP_CANDIDATES: usize = 40;
 pub(crate) const MAX_STRIP_CANDIDATE_BYTES: u64 = 512 * 1024 * 1024;
 const MIN_STRIP_SAVINGS: u64 = 256 * 1024;
-
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UnstrippedBinary {
-    pub layer_index: usize,
-    pub path: String,
-    pub size: u64,
-    pub debug_bytes: u64,
-    pub symbol_bytes: u64,
-}
-
-impl UnstrippedBinary {
-    pub fn savings(&self) -> u64 {
-        self.debug_bytes + self.symbol_bytes
-    }
-}
 
 fn is_executable(mode: &str) -> bool {
     let c: Vec<char> = mode.chars().collect();
@@ -107,17 +91,6 @@ pub(crate) fn check_unstripped_binary(
 
 pub(crate) fn sort_unstripped_binaries(found: &mut [UnstrippedBinary]) {
     found.sort_by_key(|b| (Reverse(b.savings()), b.path.clone()));
-}
-
-#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeCompat {
-    pub entrypoint: String,
-    pub libc: String,
-    pub required_glibc: String,
-    pub needed_libs: Vec<String>,
-    pub os_glibc: String,
-    pub issue: String,
 }
 
 const NEEDED_LIBS_CAP: usize = 32;

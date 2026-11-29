@@ -1,0 +1,20 @@
+[package]
+name = "diving-model"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Pure, wasm32-compatible data models, diffing, recommendations, and Markdown rendering for diving-rs."
+keywords = ["diving", "docker", "oci", "image", "model"]
+categories = ["development-tools"]
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bytesize = { workspace = true }
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+serde = { workspace = true }
+serde_repr = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

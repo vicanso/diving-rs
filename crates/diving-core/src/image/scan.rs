@@ -1,12 +1,15 @@
 use super::layer::{get_os_release_from_layer, path_under_dir, ImageLayerInfo};
-use super::model::{BigModifiedFileInfo, SensitiveFileInfo};
 use super::oci_image::{
-    convert_files_to_file_tree, FileTreeItem, ImageConfig, ImageFileSummary, ImageHistory,
-    ImageLayer, ImageManifest, ImageManifestLayer, Op,
+    convert_files_to_file_tree, ImageConfig, ImageHistory, ImageManifest, ImageManifestLayer,
 };
-use crate::sensitive::{is_dev_artifact, is_pkg_cache, SensitivePatterns, MIN_PKG_CACHE_BYTES};
+use crate::sensitive::SensitivePatterns;
 use crate::store::CacheStore;
 use chrono::DateTime;
+pub(crate) use diving_model::heuristics::{clean_dockerfile_history_line, is_root_user};
+use diving_model::heuristics::{is_dev_artifact, is_pkg_cache, MIN_PKG_CACHE_BYTES};
+use diving_model::{
+    BigModifiedFileInfo, FileTreeItem, ImageFileSummary, ImageLayer, Op, SensitiveFileInfo,
+};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
@@ -124,100 +127,6 @@ pub(crate) fn probe_base_os(manifest: &ImageManifest, store: &CacheStore) -> Str
         }
     }
     String::new()
-}
-
-/// Normalizes a single OCI history `created_by` command into a Dockerfile line.
-///
-/// Strips trailing `# buildkit`, unwraps `|<N> ... /bin/{sh,bash,ash} -c`
-/// (with or without a leading `RUN `), and preserves `#(nop)` directives.
-pub(crate) fn clean_dockerfile_history_line(raw: &str) -> Option<String> {
-    let mut trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(without_bk) = strip_buildkit_comment_suffix(trimmed) {
-        trimmed = without_bk;
-        if trimmed.is_empty() {
-            return None;
-        }
-    }
-    let after_run = strip_ci_prefix(trimmed, "RUN ")
-        .map(str::trim_start)
-        .unwrap_or(trimmed);
-    let unwrapped = if starts_with_buildkit_pipe_prefix(after_run) {
-        find_shell_c_segment(after_run).unwrap_or(trimmed)
-    } else if has_shell_c_prefix(after_run) {
-        after_run
-    } else {
-        trimmed
-    };
-    if let Some(body) = strip_shell_c_prefix(unwrapped) {
-        if let Some(nop_rest) = strip_nop_directive(body) {
-            let clean = nop_rest.trim();
-            return (!clean.is_empty()).then(|| clean.to_owned());
-        }
-        let body = body.trim();
-        return (!body.is_empty()).then(|| format!("RUN {body}"));
-    }
-    Some(trimmed.to_owned())
-}
-
-fn strip_ci_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    s.get(..prefix.len())
-        .filter(|head| head.eq_ignore_ascii_case(prefix))
-        .map(|_| &s[prefix.len()..])
-}
-
-fn strip_buildkit_comment_suffix(s: &str) -> Option<&str> {
-    let trimmed = s.trim_end();
-    let suffix = "# buildkit";
-    if trimmed.len() < suffix.len() {
-        return None;
-    }
-    let pos = trimmed.len() - suffix.len();
-    if !trimmed.is_char_boundary(pos) || !trimmed[pos..].eq_ignore_ascii_case(suffix) {
-        return None;
-    }
-    if pos == 0 || trimmed[..pos].ends_with(char::is_whitespace) {
-        Some(trimmed[..pos].trim_end())
-    } else {
-        None
-    }
-}
-
-fn starts_with_buildkit_pipe_prefix(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix('|') else {
-        return false;
-    };
-    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
-    digits > 0 && rest[digits..].starts_with(char::is_whitespace)
-}
-
-fn strip_shell_c_prefix(s: &str) -> Option<&str> {
-    for prefix in ["/bin/sh -c ", "/bin/bash -c ", "/bin/ash -c "] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            return Some(rest);
-        }
-    }
-    None
-}
-
-fn has_shell_c_prefix(s: &str) -> bool {
-    strip_shell_c_prefix(s).is_some()
-}
-
-fn find_shell_c_segment(s: &str) -> Option<&str> {
-    for marker in [" /bin/sh -c ", " /bin/bash -c ", " /bin/ash -c "] {
-        if let Some(pos) = s.find(marker) {
-            return Some(&s[pos + 1..]);
-        }
-    }
-    None
-}
-
-fn strip_nop_directive(s: &str) -> Option<&str> {
-    let trimmed = s.trim_start();
-    trimmed.strip_prefix("#(nop)").map(|rest| rest.trim_start())
 }
 
 pub(crate) fn reconstruct_dockerfile(history: &[ImageHistory]) -> String {
@@ -513,17 +422,6 @@ pub(crate) fn extract_image_exec_meta(config: &ImageConfig) -> (Vec<String>, Vec
     )
 }
 
-/// Whether a `USER` config value resolves to UID 0 (`""`, `"root"`, `"0"`,
-/// `"0:0"`, `"root:root"`, `"0:*"`, `"root:*"`, etc.).
-pub(crate) fn is_root_user(user: &str) -> bool {
-    let trimmed = user.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let name = trimmed.split(':').next().unwrap_or(trimmed).trim();
-    name == "root" || name == "0"
-}
-
 pub(crate) fn build_risk_tags(scan: &LayerScan, run_user: &str) -> Vec<String> {
     let mut tags: Vec<String> = vec![];
     if scan.has_pkg_cache {
@@ -655,43 +553,5 @@ mod tests {
         assert_eq!(scan.file_summary_list.len(), 1);
         assert_eq!(scan.file_summary_list[0].info.path, "cache/old");
         assert_eq!(scan.file_summary_list[0].written_in, Some(0));
-    }
-
-    #[test]
-    fn is_root_user_handles_numeric_and_group_forms() {
-        for user in ["", "root", "0", "0:0", "root:root", "0:1000", "root:wheel"] {
-            assert!(is_root_user(user), "{user:?} should be treated as root");
-        }
-        for user in ["1000", "1000:0", "nobody", "app:root"] {
-            assert!(
-                !is_root_user(user),
-                "{user:?} should not be treated as root"
-            );
-        }
-    }
-
-    #[test]
-    fn clean_dockerfile_history_line_strips_buildkit_run_pipe_and_nop() {
-        assert_eq!(
-            clean_dockerfile_history_line("RUN |2 A=1 B=2 /bin/sh -c echo hi # buildkit"),
-            Some("RUN echo hi".to_string())
-        );
-        assert_eq!(
-            clean_dockerfile_history_line("|1 FLAG=on /bin/bash -c apk add curl # buildkit"),
-            Some("RUN apk add curl".to_string())
-        );
-        assert_eq!(
-            clean_dockerfile_history_line("/bin/sh -c #(nop)  ENV APP_ENV=prod"),
-            Some("ENV APP_ENV=prod".to_string())
-        );
-        assert_eq!(
-            clean_dockerfile_history_line("/bin/sh -c apt-get update"),
-            Some("RUN apt-get update".to_string())
-        );
-        assert_eq!(
-            clean_dockerfile_history_line("ENV TOKEN=foo# buildkit"),
-            Some("ENV TOKEN=foo# buildkit".to_string())
-        );
-        assert_eq!(clean_dockerfile_history_line("   "), None);
     }
 }

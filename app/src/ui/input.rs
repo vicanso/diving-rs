@@ -110,6 +110,25 @@ pub fn ui_password_input(
     size: UiSize,
     monospace: bool,
 ) -> impl IntoElement {
+    ui_password_input_with_submit(
+        value,
+        placeholder,
+        accessibility_label,
+        size,
+        monospace,
+        None,
+    )
+}
+
+/// Masked secret/password input with inline visibility toggle and optional Enter submit callback.
+pub fn ui_password_input_with_submit(
+    value: Signal<String>,
+    placeholder: impl IntoReactive<String>,
+    accessibility_label: impl Into<SharedString>,
+    size: UiSize,
+    monospace: bool,
+    on_submit: Option<InputSubmit>,
+) -> impl IntoElement {
     let lang_sig = ambient_lang_signal();
     let revealed = signal(false);
     let raw_input = build_raw_input(
@@ -119,7 +138,7 @@ pub fn ui_password_input(
         size,
         None,
         monospace,
-        None,
+        on_submit,
     )
     .masked(move || !revealed.get());
 

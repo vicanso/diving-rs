@@ -1,4 +1,4 @@
-//! Web server, REST API, React SPA, MCP server, and webhook runner for diving.
+//! Web server, REST API, NSH Web UI, MCP server, and webhook runner for diving.
 
 pub mod controller;
 pub mod dist;
@@ -31,7 +31,7 @@ use crate::middleware::{access_log, entry};
 use crate::state::{McpStatus, WebState};
 use crate::webhook::WebhookConfig;
 
-/// Web server mode for diving (REST API, React SPA, MCP endpoint, and webhook runner).
+/// Web server mode for diving (REST API, NSH Web UI, MCP endpoint, and webhook runner).
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 pub struct WebArgs {

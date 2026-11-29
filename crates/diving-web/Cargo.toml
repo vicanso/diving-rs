@@ -22,6 +22,7 @@ diving-app = { workspace = true }
 diving-core = { workspace = true }
 axum = { workspace = true }
 axum-client-ip = { workspace = true }
+brotli-decompressor = { workspace = true }
 bytesize = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }

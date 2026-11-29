@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use diving_core::PREVIEW_RICH_LIMIT;
+use diving_model::PREVIEW_RICH_LIMIT;
 use nsh_core::prelude::*;
 
 use crate::domain::{
@@ -130,10 +130,10 @@ fn preview_meta_badges(content: Option<&FilePreviewContent>) -> Vec<(String, Bad
             ..
         }) => {
             if let Some(lang) = language {
-                badges.push(((*lang).to_owned(), BadgeTone::Neutral));
+                badges.push((lang.clone(), BadgeTone::Neutral));
             }
             if let Some(codec) = compression {
-                badges.push(((*codec).to_owned(), BadgeTone::Info));
+                badges.push((codec.clone(), BadgeTone::Info));
             }
         }
         _ => {}
@@ -565,6 +565,7 @@ fn sheet_body(state: AppState) -> impl IntoElement {
                             truncated,
                         }) => {
                             let is_auto_formatted = !is_secondary && formatted_text.is_some();
+                            let has_compression = compression.is_some();
                             let displayed = if !is_secondary && let Some(pretty) = formatted_text {
                                 pretty
                             } else {
@@ -585,13 +586,13 @@ fn sheet_body(state: AppState) -> impl IntoElement {
                                             SharedString::from(tf(
                                                 lang.get(),
                                                 "sheet.decompressed",
-                                                &[codec, &shown_str],
+                                                &[codec.as_str(), &shown_str],
                                             ))
                                         },
                                         None,
                                     ))
                                 })
-                                .when(truncated && compression.is_none(), |col| {
+                                .when(truncated && !has_compression, |col| {
                                     let shown_str = shown.clone();
                                     let total_str = total.clone();
                                     col.child(ui_banner(
@@ -936,7 +937,7 @@ mod tests {
         state.preview_content.set(Some(FilePreviewContent::Text {
             text: "port = 8080\n".to_owned(),
             formatted_text: None,
-            language: Some("ini"),
+            language: Some("ini".to_owned()),
             compression: None,
             shown_bytes: 12,
             total_size: 12,

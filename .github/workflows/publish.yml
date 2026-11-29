@@ -14,7 +14,7 @@ env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   CARGO_TERM_COLOR: always
   IMAGE_NAME: vicanso/diving
-  NSH_VERSION: v0.7.0
+  NSH_VERSION: v0.7.2
   APP_NAME: Diving
   RUST_VERSION: "1.100.0"
 
@@ -31,7 +31,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          read -r cargo_ver core_dep app_dep app_cargo_ver app_nsh_ver < <(python3 -c '
+          read -r cargo_ver model_dep core_dep app_dep app_cargo_ver app_nsh_ver < <(python3 -c '
           import json, tomllib
           with open("Cargo.toml", "rb") as f:
               root = tomllib.load(f)
@@ -41,13 +41,14 @@ jobs:
               nsh = json.load(f)
           print(
               root["workspace"]["package"]["version"],
+              root["workspace"]["dependencies"]["diving-model"]["version"],
               root["workspace"]["dependencies"]["diving-core"]["version"],
               root["workspace"]["dependencies"]["diving-app"]["version"],
               app["package"]["version"],
               nsh["version"],
           )')
-          if [ "$cargo_ver" != "$core_dep" ] || [ "$cargo_ver" != "$app_dep" ] || [ "$cargo_ver" != "$app_cargo_ver" ] || [ "$cargo_ver" != "$app_nsh_ver" ]; then
-            echo "::error::Version mismatch across manifests: Cargo.toml=$cargo_ver, diving-core=$core_dep, diving-app=$app_dep, app/Cargo.toml=$app_cargo_ver, app/nsh.json=$app_nsh_ver" >&2
+          if [ "$cargo_ver" != "$model_dep" ] || [ "$cargo_ver" != "$core_dep" ] || [ "$cargo_ver" != "$app_dep" ] || [ "$cargo_ver" != "$app_cargo_ver" ] || [ "$cargo_ver" != "$app_nsh_ver" ]; then
+            echo "::error::Version mismatch across manifests: Cargo.toml=$cargo_ver, diving-model=$model_dep, diving-core=$core_dep, diving-app=$app_dep, app/Cargo.toml=$app_cargo_ver, app/nsh.json=$app_nsh_ver" >&2
             exit 1
           fi
           if [ "$GITHUB_REF_NAME" != "v${cargo_ver}" ]; then

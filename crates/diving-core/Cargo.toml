@@ -12,6 +12,7 @@ readme = "README.md"
 rust-version.workspace = true
 
 [dependencies]
+diving-model = { workspace = true }
 base64 = { workspace = true }
 blake3 = { workspace = true }
 bytes = { workspace = true }

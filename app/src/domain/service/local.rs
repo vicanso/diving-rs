@@ -1,4 +1,4 @@
-//! Async analysis bridge running `diving-core` pipelines on a multi-threaded Tokio runtime.
+//! Native desktop backend running `diving-core` pipelines on a multi-threaded Tokio runtime.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -8,15 +8,16 @@ use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::Duration;
 
 use diving_app::config::{
-    build_desktop_analyzer, build_http_client, load_config, load_config_in_dir,
+    LoadedConfig, build_desktop_analyzer, build_http_client, load_config, load_config_in_dir,
     load_user_registries, save_user_registries,
 };
 use diving_core::{
     AnalyzeOptions, Analyzer, CleanupStats, DiffOptions, DockerAnalyzeResult, Error as CoreError,
-    ImageDiff, ImagePreview, Lang, LocalContainerImage, LocalRuntime, PreviewOptions,
-    ProgressEvent, REGISTRY_LOCAL_FILE, RegistryRule, diff_images_with_options, list_local_images,
-    parse_image_info, preview_read_limit, remove_local_image, to_diff_markdown, to_markdown,
+    ImageDiff, Lang, LocalContainerImage, LocalRuntime, PreviewOptions, REGISTRY_LOCAL_FILE,
+    RegistryRule, diff_images_with_options, list_local_images, parse_image_info,
+    preview_read_limit, remove_local_image, to_diff_markdown, to_markdown,
 };
+use nsh_core::prelude::*;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
@@ -27,53 +28,12 @@ use crate::domain::model::{
 };
 use crate::domain::treemap::{FsNode, build_final_tree};
 
+use super::{
+    AnalyzeMessage, AnalyzeTaskHandle, DiffMessage, DiffRunResult, ServiceError,
+    format_image_target,
+};
+
 const FILE_EXPORT_LIMIT: u64 = 100 * 1024 * 1024;
-
-/// Progress, preview, completion, or failure event streamed from `DivingService::start_analyze`.
-#[derive(Debug, Clone)]
-pub enum AnalyzeMessage {
-    Progress(ProgressEvent),
-    Preview(ImagePreview),
-    Finished(Arc<DockerAnalyzeResult>),
-    Failed(String),
-}
-
-/// Outcome returned when running concurrent base/target analysis for `Image Diff`.
-#[derive(Debug, Clone)]
-pub enum DiffRunResult {
-    Ready {
-        diff: Arc<ImageDiff>,
-        base: Arc<DockerAnalyzeResult>,
-        target: Arc<DockerAnalyzeResult>,
-    },
-    BaseFailed(String),
-    TargetFailed(String),
-    BothFailed {
-        base: String,
-        target: String,
-    },
-}
-
-/// Progress or completion event streamed from `DivingService::start_diff`.
-#[derive(Debug, Clone)]
-pub enum DiffMessage {
-    BaseProgress(ProgressEvent),
-    TargetProgress(ProgressEvent),
-    Finished(DiffRunResult),
-}
-
-/// Handle cancelling both the analysis task and its delayed 500ms preview task.
-pub struct AnalyzeTaskHandle {
-    tasks: Vec<AbortHandle>,
-}
-
-impl AnalyzeTaskHandle {
-    pub fn abort(self) {
-        for handle in self.tasks {
-            handle.abort();
-        }
-    }
-}
 
 #[cfg(test)]
 type LocalRemoveHook =
@@ -90,20 +50,14 @@ struct ServiceInner {
 
 /// Thread-safe handle wrapping the desktop `Analyzer` and shared Tokio runtime.
 #[derive(Clone)]
-pub struct DivingService {
+pub(super) struct LocalBackend {
     inner: Arc<ServiceInner>,
 }
 
-impl Default for DivingService {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DivingService {
+impl LocalBackend {
     /// Initializes config from `~/.diving/config.yml` (falling back safely on error)
     /// and starts the dedicated multi-threaded Tokio runtime.
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut config_warning = None;
         let loaded = match load_config(None) {
             Ok(cfg) => Some(cfg),
@@ -157,19 +111,16 @@ impl DivingService {
         }
     }
 
-    /// Creates an isolated service backed by a custom `Analyzer` (used in tests).
-    pub fn with_analyzer(analyzer: Analyzer) -> Self {
+    pub(super) fn with_analyzer(analyzer: Analyzer) -> Self {
         Self::with_analyzer_inner(analyzer, None)
     }
 
-    /// Creates an isolated service with a custom `TempDir` config directory (never touches `~/.diving`).
-    pub fn with_analyzer_and_config_dir(analyzer: Analyzer, config_dir: PathBuf) -> Self {
+    pub(super) fn with_analyzer_and_config_dir(analyzer: Analyzer, config_dir: PathBuf) -> Self {
         Self::with_analyzer_inner(analyzer, Some(config_dir))
     }
 
-    /// Installs a test callback replacing real CLI execution in [`Self::remove_local`].
     #[cfg(test)]
-    pub fn with_local_remove_hook<F>(self, hook: F) -> Self
+    pub(super) fn with_local_remove_hook<F>(self, hook: F) -> Self
     where
         F: Fn(LocalRuntime, &str, &str, bool) -> Result<(), String> + Send + Sync + 'static,
     {
@@ -215,23 +166,23 @@ impl DivingService {
             .clone()
     }
 
-    fn load_effective_config(&self) -> Result<diving_app::config::LoadedConfig, String> {
+    fn load_effective_config(&self) -> Result<LoadedConfig, String> {
         match &self.inner.config_dir {
             Some(dir) => load_config_in_dir(dir),
             None => load_config(None),
         }
     }
 
-    /// Loads raw `(config.yml, registries.yml)` rules without expanding `${ENV_VAR}` placeholders.
-    pub fn load_registry_sources(&self) -> Result<(Vec<RegistryRule>, Vec<RegistryRule>), String> {
+    pub(super) fn load_registry_sources(
+        &self,
+    ) -> Result<(Vec<RegistryRule>, Vec<RegistryRule>), String> {
         let loaded = self.load_effective_config()?;
         let base = loaded.config.registries.unwrap_or_default();
         let user = load_user_registries(&loaded.config_dir)?;
         Ok((base, user))
     }
 
-    /// Saves user registry rules to `<config_dir>/registries.yml` and hot-reloads the `Analyzer`.
-    pub fn save_user_registry_rules(&self, rules: &[RegistryRule]) -> Result<(), String> {
+    pub(super) fn save_user_registry_rules(&self, rules: &[RegistryRule]) -> Result<(), String> {
         let dir = match &self.inner.config_dir {
             Some(dir) => dir.clone(),
             None => self.load_effective_config()?.config_dir,
@@ -240,8 +191,7 @@ impl DivingService {
         self.reload_config()
     }
 
-    /// Rebuilds the active [`Analyzer`] from disk config (`config.yml` + `registries.yml`) in place.
-    pub fn reload_config(&self) -> Result<(), String> {
+    pub(super) fn reload_config(&self) -> Result<(), String> {
         let loaded = self.load_effective_config()?;
         let client = build_http_client()?;
         let next = build_desktop_analyzer(&loaded, client).map_err(|err| err.to_string())?;
@@ -258,8 +208,7 @@ impl DivingService {
         Ok(())
     }
 
-    /// Returns any non-fatal warning captured while loading `~/.diving/config.yml`.
-    pub fn config_warning(&self) -> Option<String> {
+    pub(super) fn config_warning(&self) -> Option<String> {
         self.inner
             .config_warning
             .read()
@@ -267,19 +216,7 @@ impl DivingService {
             .clone()
     }
 
-    /// Starts analyzing `image` (optionally scoped to `arch`) and streams progress + result.
-    pub fn start_analyze(
-        &self,
-        image: String,
-        arch: Option<String>,
-        lang: Lang,
-        verify_dup: bool,
-    ) -> (AnalyzeTaskHandle, mpsc::UnboundedReceiver<AnalyzeMessage>) {
-        self.start_analyze_with_options(image, arch, lang, verify_dup, false, true)
-    }
-
-    /// Starts analyzing `image` with explicit memory-cache bypass and offline fallback controls.
-    pub fn start_analyze_with_options(
+    fn start_analyze_channel(
         &self,
         image: String,
         arch: Option<String>,
@@ -287,7 +224,7 @@ impl DivingService {
         verify_dup: bool,
         skip_memory_cache: bool,
         fallback_to_last_known: bool,
-    ) -> (AnalyzeTaskHandle, mpsc::UnboundedReceiver<AnalyzeMessage>) {
+    ) -> (Vec<AbortHandle>, mpsc::UnboundedReceiver<AnalyzeMessage>) {
         let target = format_image_target(&image, arch.as_deref());
         let (tx, rx) = mpsc::unbounded_channel();
         let analyzer = self.analyzer_snapshot();
@@ -339,14 +276,47 @@ impl DivingService {
             handles.push(preview_handle.abort_handle());
         }
 
-        (AnalyzeTaskHandle { tasks: handles }, rx)
+        (handles, rx)
     }
 
-    /// Analyzes base and target images concurrently, streaming progress and returning `ImageDiff`.
-    /// Analyzes `base` and `target` concurrently and builds an `ImageDiff`.
     #[allow(clippy::too_many_arguments)]
-    pub fn start_diff(
+    pub(super) fn start_analyze_with_options(
         &self,
+        owner: Owner,
+        image: String,
+        arch: Option<String>,
+        lang: Lang,
+        verify_dup: bool,
+        skip_memory_cache: bool,
+        fallback_to_last_known: bool,
+        mut on_msg: impl FnMut(AnalyzeMessage) + 'static,
+    ) -> AnalyzeTaskHandle {
+        let (tokio_tasks, mut rx) = self.start_analyze_channel(
+            image,
+            arch,
+            lang,
+            verify_dup,
+            skip_memory_cache,
+            fallback_to_last_known,
+        );
+        let ui_task = owner.run(|| {
+            spawn(async move {
+                while let Some(msg) = rx.recv().await {
+                    on_msg(msg);
+                }
+            })
+        });
+        AnalyzeTaskHandle {
+            tokio_tasks,
+            ui_tasks: vec![ui_task],
+            cancelled: None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_diff(
+        &self,
+        owner: Owner,
         base_image: String,
         base_arch: Option<String>,
         target_image: String,
@@ -354,10 +324,11 @@ impl DivingService {
         diff_opts: DiffOptions,
         lang: Lang,
         skip_memory_cache: bool,
-    ) -> (AnalyzeTaskHandle, mpsc::UnboundedReceiver<DiffMessage>) {
+        mut on_msg: impl FnMut(DiffMessage) + 'static,
+    ) -> AnalyzeTaskHandle {
         let base_ref = format_image_target(&base_image, base_arch.as_deref());
         let target_ref = format_image_target(&target_image, target_arch.as_deref());
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::unbounded_channel();
         let analyzer = self.analyzer_snapshot();
 
         let handle = self.inner.rt.spawn(async move {
@@ -399,8 +370,8 @@ impl DivingService {
                         .unwrap_or_else(|_| diff_images_with_options(&base, &target, &diff_opts));
                     DiffRunResult::Ready {
                         diff: Arc::new(diff),
-                        base,
-                        target,
+                        base: Some(base),
+                        target: Some(target),
                     }
                 }
                 (Err(b_err), Ok(_)) => DiffRunResult::BaseFailed(b_err.to_string()),
@@ -413,29 +384,49 @@ impl DivingService {
             let _ = tx.send(DiffMessage::Finished(outcome));
         });
 
-        (
-            AnalyzeTaskHandle {
-                tasks: vec![handle.abort_handle()],
-            },
-            rx,
-        )
+        let ui_task = owner.run(|| {
+            spawn(async move {
+                while let Some(msg) = rx.recv().await {
+                    on_msg(msg);
+                }
+            })
+        });
+
+        AnalyzeTaskHandle {
+            tokio_tasks: vec![handle.abort_handle()],
+            ui_tasks: vec![ui_task],
+            cancelled: None,
+        }
     }
 
-    /// Recomputes `ImageDiff` from cached analyses when toggling base-layer mode or swapping sides.
     #[allow(clippy::too_many_arguments)]
-    pub fn recompute_diff(
+    pub(super) fn recompute_diff(
         &self,
+        owner: Owner,
         base_image: String,
         base_arch: Option<String>,
         target_image: String,
         target_arch: Option<String>,
-        base: Arc<DockerAnalyzeResult>,
-        target: Arc<DockerAnalyzeResult>,
+        base: Option<Arc<DockerAnalyzeResult>>,
+        target: Option<Arc<DockerAnalyzeResult>>,
         diff_opts: DiffOptions,
-    ) -> (
-        AnalyzeTaskHandle,
-        oneshot::Receiver<Result<Arc<ImageDiff>, String>>,
-    ) {
+        on_done: impl FnOnce(Result<Arc<ImageDiff>, ServiceError>) + 'static,
+    ) -> AnalyzeTaskHandle {
+        let Some((base, target)) = base.zip(target) else {
+            let ui_task = owner.run(|| {
+                spawn(async move {
+                    on_done(Err(ServiceError::Message(
+                        "missing cached base or target analysis".to_owned(),
+                    )));
+                })
+            });
+            return AnalyzeTaskHandle {
+                tokio_tasks: Vec::new(),
+                ui_tasks: vec![ui_task],
+                cancelled: None,
+            };
+        };
+
         let base_ref = format_image_target(&base_image, base_arch.as_deref());
         let target_ref = format_image_target(&target_image, target_arch.as_deref());
         let (tx, rx) = oneshot::channel();
@@ -460,22 +451,30 @@ impl DivingService {
             let _ = tx.send(outcome);
         });
 
-        (
-            AnalyzeTaskHandle {
-                tasks: vec![handle.abort_handle()],
-            },
-            rx,
-        )
+        let ui_task = owner.run(|| {
+            spawn(async move {
+                if let Ok(outcome) = rx.await {
+                    on_done(outcome);
+                }
+            })
+        });
+
+        AnalyzeTaskHandle {
+            tokio_tasks: vec![handle.abort_handle()],
+            ui_tasks: vec![ui_task],
+            cancelled: None,
+        }
     }
 
-    /// Reads up to 128 KiB from a cached layer blob or local archive for File Preview Sheet.
-    pub fn load_file_preview(
+    pub(super) fn load_file_preview(
         &self,
+        owner: Owner,
         image_ref: String,
         layer_digest: String,
         media_type: String,
         file_path: String,
-    ) -> oneshot::Receiver<Result<FilePreviewContent, String>> {
+        on_done: impl FnOnce(Result<FilePreviewContent, ServiceError>) + 'static,
+    ) {
         let (tx, rx) = oneshot::channel();
         let analyzer = self.analyzer_snapshot();
         self.inner.rt.spawn_blocking(move || {
@@ -486,15 +485,22 @@ impl DivingService {
                 &media_type,
                 &file_path,
             )
-            .map(|(bytes, total_size)| classify_file_preview(&file_path, &bytes, total_size));
+            .map(|(bytes, total_size)| classify_file_preview(&file_path, &bytes, total_size))
+            .map_err(ServiceError::Message);
             let _ = tx.send(result);
         });
-        rx
+        owner.run(|| {
+            drop(spawn(async move {
+                let outcome = match rx.await {
+                    Ok(res) => res,
+                    Err(_) => Err(ServiceError::Message("error.preview_cancelled".to_owned())),
+                };
+                on_done(outcome);
+            }));
+        });
     }
 
-    /// Exports an entire file (up to 100 MiB) from a cached layer blob or local archive to `dest`.
-    /// Streams registry and cached `file://` blobs in 64 KiB chunks to avoid buffering large files.
-    pub fn export_layer_file(
+    pub(super) fn export_layer_file(
         &self,
         image_ref: String,
         layer_digest: String,
@@ -518,21 +524,27 @@ impl DivingService {
         rx
     }
 
-    /// Computes the final merged filesystem tree on the Tokio blocking pool for `Treemap`.
-    pub fn build_final_tree_async(
+    pub(super) fn build_final_tree_async(
         &self,
+        owner: Owner,
         res: Arc<DockerAnalyzeResult>,
-    ) -> oneshot::Receiver<Arc<FsNode>> {
+        on_done: impl FnOnce(Arc<FsNode>) + 'static,
+    ) {
         let (tx, rx) = oneshot::channel();
         self.inner.rt.spawn_blocking(move || {
             let tree = Arc::new(build_final_tree(&res.file_tree_list));
             let _ = tx.send(tree);
         });
-        rx
+        owner.run(|| {
+            drop(spawn(async move {
+                if let Ok(tree) = rx.await {
+                    on_done(tree);
+                }
+            }));
+        });
     }
 
-    /// Renders and writes a Markdown analysis report off the UI thread.
-    pub fn export_markdown_report(
+    pub(super) fn export_markdown_report(
         &self,
         res: Arc<DockerAnalyzeResult>,
         lang: Lang,
@@ -547,8 +559,7 @@ impl DivingService {
         rx
     }
 
-    /// Serializes and writes an `AnalyzeReport` JSON document off the UI thread.
-    pub fn export_json_report(
+    pub(super) fn export_json_report(
         &self,
         res: Arc<DockerAnalyzeResult>,
         dest: PathBuf,
@@ -564,8 +575,7 @@ impl DivingService {
         rx
     }
 
-    /// Renders and writes a Markdown diff report off the UI thread.
-    pub fn export_diff_markdown(
+    pub(super) fn export_diff_markdown(
         &self,
         diff: Arc<ImageDiff>,
         lang: Lang,
@@ -580,8 +590,7 @@ impl DivingService {
         rx
     }
 
-    /// Writes a text document (such as reconstructed Dockerfile) off the UI thread.
-    pub fn write_text_file(
+    pub(super) fn write_text_file(
         &self,
         dest: PathBuf,
         body: String,
@@ -594,8 +603,7 @@ impl DivingService {
         rx
     }
 
-    /// Lists local images from Docker, Podman, or Apple Container CLI.
-    pub fn list_local(
+    pub(super) fn list_local(
         &self,
         runtime: LocalRuntime,
     ) -> oneshot::Receiver<Result<Vec<LocalContainerImage>, String>> {
@@ -609,8 +617,7 @@ impl DivingService {
         rx
     }
 
-    /// Removes a single local image via the `docker`, `podman`, or `container` CLI.
-    pub fn remove_local(
+    pub(super) fn remove_local(
         &self,
         runtime: LocalRuntime,
         target: String,
@@ -635,8 +642,7 @@ impl DivingService {
         rx
     }
 
-    /// Runs expired cache cleanup on layer blobs and saved analyses.
-    pub fn cleanup_caches(&self) -> oneshot::Receiver<Result<CleanupStats, String>> {
+    pub(super) fn cleanup_caches(&self) -> oneshot::Receiver<Result<CleanupStats, String>> {
         let (tx, rx) = oneshot::channel();
         let analyzer = self.analyzer_snapshot();
         self.inner.rt.spawn(async move {
@@ -776,52 +782,6 @@ fn export_layer_file_sync(
     )
 }
 
-fn format_image_target(image: &str, arch: Option<&str>) -> String {
-    let trimmed = image.trim();
-    let kind = image_source_kind(trimmed);
-    if matches!(
-        kind,
-        ImageSourceKind::LocalDocker | ImageSourceKind::LocalPodman
-    ) {
-        return trimmed.to_owned();
-    }
-    let Some(arch) = arch.map(str::trim).filter(|a| !a.is_empty()) else {
-        return trimmed.to_owned();
-    };
-    if kind == ImageSourceKind::LocalFile {
-        let path = trimmed
-            .rsplit_once("?arch=")
-            .map_or(trimmed, |(path, _)| path);
-        return format!("{path}?arch={arch}");
-    }
-    let Some((base, query)) = trimmed.split_once('?') else {
-        return format!("{trimmed}?arch={arch}");
-    };
-    let mut replaced = false;
-    let mut params: Vec<String> = query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .filter_map(|pair| {
-            if let Some((key, _)) = pair.split_once('=')
-                && key.trim() == "arch"
-            {
-                if replaced {
-                    None
-                } else {
-                    replaced = true;
-                    Some(format!("arch={arch}"))
-                }
-            } else {
-                Some(pair.to_owned())
-            }
-        })
-        .collect();
-    if !replaced {
-        params.push(format!("arch={arch}"));
-    }
-    format!("{base}?{}", params.join("&"))
-}
-
 #[cfg(test)]
 mod tests {
     use diving_core::CacheConfig;
@@ -842,71 +802,10 @@ mod tests {
     }
 
     #[test]
-    fn format_image_target_sets_replaces_and_preserves_query_params() {
-        assert_eq!(format_image_target("redis:alpine", None), "redis:alpine");
-        assert_eq!(
-            format_image_target("redis:alpine", Some("   ")),
-            "redis:alpine"
-        );
-        assert_eq!(
-            format_image_target("redis:alpine", Some("arm64")),
-            "redis:alpine?arch=arm64"
-        );
-        assert_eq!(
-            format_image_target("redis:alpine?arch=amd64", Some("arm64")),
-            "redis:alpine?arch=arm64"
-        );
-        assert_eq!(
-            format_image_target("redis:alpine?arch=amd64", None),
-            "redis:alpine?arch=amd64"
-        );
-        assert_eq!(
-            format_image_target("redis:alpine?foo=1&arch=amd64&bar=2", Some("arm64")),
-            "redis:alpine?foo=1&arch=arm64&bar=2"
-        );
-        assert_eq!(
-            format_image_target("redis:alpine?foo=1", Some("arm64")),
-            "redis:alpine?foo=1&arch=arm64"
-        );
-        assert_eq!(
-            format_image_target("redis:alpine?arch=amd64&arch=386", Some("arm64")),
-            "redis:alpine?arch=arm64"
-        );
-        assert_eq!(
-            format_image_target("redis:alpine?", Some("arm64")),
-            "redis:alpine?arch=arm64"
-        );
-        assert_eq!(
-            format_image_target("file:///tmp/oci?arch=amd64", Some("arm64")),
-            "file:///tmp/oci?arch=arm64"
-        );
-        assert_eq!(
-            format_image_target("file:///tmp/dir?name/oci", Some("arm64")),
-            "file:///tmp/dir?name/oci?arch=arm64"
-        );
-        assert_eq!(
-            format_image_target("docker://redis:alpine", Some("arm64")),
-            "docker://redis:alpine"
-        );
-        assert_eq!(
-            format_image_target("podman://redis:alpine", Some("arm64")),
-            "podman://redis:alpine"
-        );
-        assert_eq!(
-            format_image_target("container://redis:alpine", Some("arm64")),
-            "container://redis:alpine?arch=arm64"
-        );
-        assert_eq!(
-            format_image_target("container://redis:alpine", None),
-            "container://redis:alpine"
-        );
-    }
-
-    #[test]
     fn start_analyze_emits_raw_core_error_without_preformatting() {
         let analyzer = Analyzer::builder().build().expect("ephemeral analyzer");
-        let service = DivingService::with_analyzer(analyzer);
-        let (_handle, mut rx) = service.start_analyze_with_options(
+        let backend = LocalBackend::with_analyzer(analyzer);
+        let (_handles, mut rx) = backend.start_analyze_channel(
             "file:///nonexistent/diving-service-missing.tar".to_owned(),
             None,
             Lang::En,
@@ -914,7 +813,7 @@ mod tests {
             true,
             false,
         );
-        let err = service.inner.rt.block_on(async {
+        let err = backend.inner.rt.block_on(async {
             while let Some(msg) = rx.recv().await {
                 if let AnalyzeMessage::Failed(err) = msg {
                     return err;

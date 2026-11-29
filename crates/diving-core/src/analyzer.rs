@@ -1,6 +1,4 @@
-use crate::diff::{diff_images_with_opener, DiffOptions, ImageDiff};
 use crate::error::{Error, IoSnafu, Result};
-use crate::i18n::Lang;
 use crate::image::{
     analyze_once, analyze_or_last_known, get_file_content_from_layer, get_file_head_from_layer,
     hash_files_from_layer, is_local_registry, is_private_or_loopback_host, load_docker_config,
@@ -9,14 +7,15 @@ use crate::image::{
     PipelineOptions, RegistryCaches, RegistryCredentials, RegistryRule, RegistryRuleSet, TarIndex,
     REGISTRY_LOCAL_CONTAINER, REGISTRY_LOCAL_DOCKER, REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN,
 };
-use crate::progress::ProgressCallback;
-use crate::recommend::build_recommendations;
 use crate::sensitive::SensitivePatterns;
 use crate::store::{
     is_safe_blob_id, sha256_hex, sha256_hex_of_reader, touch_blob_times, CacheConfig, CacheStore,
     CleanupStats, RecentCache,
 };
 use crate::trace::{clone_value_from_task_local, TRACE_ID};
+use diving_model::{
+    build_recommendations, diff_images_with_opener, DiffOptions, ImageDiff, Lang, ProgressCallback,
+};
 use futures::future::{try_join, FutureExt, Shared};
 use reqwest::redirect::Policy as RedirectPolicy;
 use reqwest::{Certificate, Client};

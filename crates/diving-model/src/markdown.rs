@@ -2,13 +2,12 @@ use bytesize::ByteSize;
 use chrono::DateTime;
 use std::cmp::Reverse;
 
+use crate::heuristics::clean_dockerfile_history_line;
 use crate::i18n::{self, Lang};
-use crate::image::{
-    clean_dockerfile_history_line, final_filesystem, DockerAnalyzeResult, FileTreeItem, Op,
-    WasteChange,
-};
+use crate::oci::{final_filesystem, DockerAnalyzeResult, FileTreeItem, Op, WasteChange};
 
-pub(crate) fn icon(severity: &str) -> &'static str {
+#[doc(hidden)]
+pub fn icon(severity: &str) -> &'static str {
     match severity {
         "high" => "🔴",
         "medium" => "🟠",
@@ -20,7 +19,8 @@ pub(crate) fn icon(severity: &str) -> &'static str {
 /// `s` cut to at most `max` bytes on a char boundary, marked with `…` when
 /// cut. Layer commands are arbitrary text; slicing one mid-character would
 /// panic, and a panic aborts the whole web server.
-pub(crate) fn clip(s: &str, max: usize) -> String {
+#[doc(hidden)]
+pub fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
@@ -637,7 +637,7 @@ pub fn to_markdown(result: &DockerAnalyzeResult, skip_base: bool, lang: Lang) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::ImageLayer;
+    use crate::oci::ImageLayer;
     use crate::recommend::Recommendation;
 
     #[test]

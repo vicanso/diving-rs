@@ -7,14 +7,24 @@ fmt:
 test:
 	cargo test --workspace
 
-# `cp -rf` can drag macOS `.DS_Store` files into `crates/diving-web/dist/`;
-# strip them so they are never embedded by rust-embed.
+# Build the unified NSH Web frontend (wasm32 static site) and stage it into
+# `crates/diving-web/dist/`. Keep pre-compressed `.br` variants (removing
+# redundant `.gz` and raw copies that have a `.br` sibling) so `diving-web`
+# embeds ~4.9 MB instead of ~27 MB and serves Brotli directly with zero CPU.
 build-web:
-	rm -rf crates/diving-web/dist \
-	&& cd web \
-	&& yarn install --network-timeout 600000 && yarn build \
-	&& cp -rf dist ../crates/diving-web/dist \
-	&& find ../crates/diving-web/dist -name .DS_Store -delete
+	rm -rf app/.nsh/out/Diving crates/diving-web/dist \
+	&& ( \
+		for d in /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin; do \
+			[ -d "$$d" ] && PATH="$$d:$$PATH"; \
+		done; \
+		export PATH; \
+		cd app && nsh package --target web --out .nsh/out \
+	) \
+	&& mkdir -p crates/diving-web/dist \
+	&& cp -rf app/.nsh/out/Diving/. crates/diving-web/dist/ \
+	&& find crates/diving-web/dist -name .DS_Store -delete \
+	&& find crates/diving-web/dist -name '*.gz' -delete \
+	&& find crates/diving-web/dist -name '*.br' -exec sh -c 'for f; do rm -f "$${f%.br}"; done' _ {} +
 
 build-lib:
 	cargo build --release -p diving-core
@@ -77,7 +87,9 @@ outdated:
 # `diving-core` and `diving` do not bundle web assets, so no `build-web`
 # or `--allow-dirty` is needed.
 publish:
-	cargo publish -p diving-core \
+	cargo publish -p diving-model \
+	&& sleep 15 \
+	&& cargo publish -p diving-core \
 	&& sleep 15 \
 	&& cargo publish -p diving-app \
 	&& sleep 15 \
@@ -98,7 +110,7 @@ define bump_version
 		kind = "$(1)"; \
 		ver = f"{maj}.{min_}.{pat+1}" if kind == "patch" else f"{maj}.{min_+1}.0" if kind == "minor" else f"{maj+1}.0.0"; \
 		txt = txt[:m.start()] + f"version = \"{ver}\"" + txt[m.end():]; \
-		txt = re.sub(r"^(diving-(?:core|app)\s*=\s*\{\s*version\s*=\s*\")(\d+\.\d+\.\d+)(\")", rf"\g<1>{ver}\g<3>", txt, flags=re.M); \
+		txt = re.sub(r"^(diving-(?:model|core|app)\s*=\s*\{\s*version\s*=\s*\")(\d+\.\d+\.\d+)(\")", rf"\g<1>{ver}\g<3>", txt, flags=re.M); \
 		open("Cargo.toml", "w").write(txt); \
 		nsh_path = "app/nsh.json"; \
 		nsh_txt = open(nsh_path).read(); \
@@ -109,8 +121,8 @@ define bump_version
 		app_cargo_txt = re.sub(r"^version\s*=\s*\"[^\"]+\"", f"version = \"{ver}\"", app_cargo_txt, count=1, flags=re.M); \
 		open(app_cargo_path, "w").write(app_cargo_txt); \
 		print(ver)') \
-	&& cargo update -p diving-core -p diving-app -p diving -p diving-web --offline >/dev/null \
-	&& cargo update --manifest-path app/Cargo.toml -p nsh-app-diving -p diving-core -p diving-app --offline >/dev/null \
+	&& cargo update -p diving-model -p diving-core -p diving-app -p diving -p diving-web --offline >/dev/null \
+	&& cargo update --manifest-path app/Cargo.toml -p nsh-app-diving -p diving-model -p diving-core -p diving-app --offline >/dev/null \
 	&& python3 scripts/changelog.py generate --version "$$NEXT" --output CHANGELOG.md \
 	&& git add Cargo.toml Cargo.lock app/Cargo.toml app/Cargo.lock app/nsh.json CHANGELOG.md \
 	&& git commit -m "chore: version $$NEXT" \

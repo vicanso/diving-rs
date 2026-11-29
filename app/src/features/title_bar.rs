@@ -26,10 +26,14 @@ fn appearance_icon(appearance: Appearance) -> IconName {
 
 /// Shared More Actions overflow menu rendered in the sidebar footer and collapsed header.
 pub fn more_actions_menu(state: AppState, size: UiSize) -> impl IntoElement {
+    let caps = state.service.capabilities();
     let lang = state.lang;
     let route = state.route;
     let has_result = state.result;
     let diff_error = state.diff_error;
+    let server_info = state.server_info;
+    let api_required = state.api_token_required;
+    let api_token = state.api_token;
     let open_state = state.clone();
     let folder_state = state.clone();
     let local_state = state.clone();
@@ -47,6 +51,8 @@ pub fn more_actions_menu(state: AppState, size: UiSize) -> impl IntoElement {
     let resume_state = state.clone();
     let check_now_state = state.clone();
     let reg_state = state.clone();
+    let mcp_state = state.clone();
+    let token_state = state.clone();
     let clean_state = state;
 
     let trigger = ui_menu_trigger_icon_with_dot(
@@ -56,31 +62,38 @@ pub fn more_actions_menu(state: AppState, size: UiSize) -> impl IntoElement {
         ButtonVariant::Ghost,
         size,
         false,
-        move || has_pending_update_indicator(&update_phase.get()),
+        move || caps.self_updater && has_pending_update_indicator(&update_phase.get()),
     );
 
-    let menu = ui_menu(trigger)
-        .child(ui_menu_item(
-            move || SharedString::from(t(lang.get(), "menu.open_local_file")),
-            Some(IconName::FolderInput),
-            Some("mod+o"),
-            false,
-            move || open_state.open_local_file_dialog(),
-        ))
-        .child(ui_menu_item(
-            move || SharedString::from(t(lang.get(), "action.open_folder")),
-            Some(IconName::FolderOpen),
-            None,
-            false,
-            move || folder_state.open_local_folder(),
-        ))
-        .child(ui_menu_item(
+    let mut menu = ui_menu(trigger);
+    if caps.local_file_picker {
+        menu = menu
+            .child(ui_menu_item(
+                move || SharedString::from(t(lang.get(), "menu.open_local_file")),
+                Some(IconName::FolderInput),
+                Some("mod+o"),
+                false,
+                move || open_state.open_local_file_dialog(),
+            ))
+            .child(ui_menu_item(
+                move || SharedString::from(t(lang.get(), "action.open_folder")),
+                Some(IconName::FolderOpen),
+                None,
+                false,
+                move || folder_state.open_local_folder(),
+            ));
+    }
+    if caps.local_runtimes {
+        menu = menu.child(ui_menu_item(
             move || SharedString::from(t(lang.get(), "menu.browse_local_images")),
             Some(IconName::Container),
             Some("mod+shift+o"),
             false,
             move || local_state.open_local_picker(),
-        ))
+        ));
+    }
+
+    menu = menu
         .child(ui_menu_item(
             move || SharedString::from(t(lang.get(), "menu.compare_with")),
             Some(IconName::Compare),
@@ -110,99 +123,138 @@ pub fn more_actions_menu(state: AppState, size: UiSize) -> impl IntoElement {
             None,
             move || has_result.get().is_none(),
             move || export_json_state.export_json_report(),
-        ))
-        .child(ui_menu_item(
+        ));
+
+    if caps.registry_settings {
+        menu = menu.child(ui_menu_item(
             move || SharedString::from(t(lang.get(), "menu.registries")),
             Some(IconName::FileKey),
             Some("mod+,"),
             false,
             move || reg_state.open_registry_settings(),
-        ))
-        .child(ui_menu_item(
+        ));
+    }
+    if caps.cache_cleanup {
+        menu = menu.child(ui_menu_item(
             move || SharedString::from(t(lang.get(), "menu.clear_cache")),
             Some(IconName::Refresh),
             None,
             false,
             move || clean_state.clear_cache(),
-        ))
-        .child(ui_menu_separator())
-        .child(ui_menu_item(
-            move || SharedString::from(update_label_state.update_menu_label(lang.get())),
-            Some(IconName::Download),
-            None,
+        ));
+    }
+    if caps.web_mcp_guide {
+        menu = menu.child(when(
+            move || server_info.get().is_some_and(|info| info.mcp.enabled),
             move || {
-                matches!(
-                    update_phase.get(),
-                    UpdatePhase::Checking
-                        | UpdatePhase::Downloading { .. }
-                        | UpdatePhase::Installing { .. }
-                )
-            },
-            move || match update_state.update_phase.get_untracked() {
-                UpdatePhase::Available { .. }
-                | UpdatePhase::Failed {
-                    version: Some(_), ..
-                } => {
-                    update_state.start_update();
-                }
-                UpdatePhase::ReadyToRestart { .. } => update_state.relaunch_after_update(),
-                _ => update_state.check_for_updates(),
-            },
-        ))
-        .child(when(
-            move || {
-                matches!(
-                    update_phase.get(),
-                    UpdatePhase::Available { .. }
-                        | UpdatePhase::Failed {
-                            version: Some(_),
-                            ..
-                        }
-                )
-            },
-            move || {
-                let s_skip = skip_state.clone();
-                let s_check = check_now_state.clone();
-                view()
-                    .flex_col()
-                    .child(ui_menu_item(
-                        move || SharedString::from(t(lang.get(), "update.action_skip")),
-                        Some(IconName::Close),
-                        None,
-                        false,
-                        move || s_skip.skip_available_update(),
-                    ))
-                    .child(ui_menu_item(
-                        move || SharedString::from(t(lang.get(), "menu.check_updates")),
-                        Some(IconName::Refresh),
-                        None,
-                        false,
-                        move || s_check.check_for_updates(),
-                    ))
-            },
-        ))
-        .child(when(
-            move || {
-                update_skipped.get().is_some()
-                    && !matches!(
-                        update_phase.get(),
-                        UpdatePhase::Available { .. } | UpdatePhase::ReadyToRestart { .. }
-                    )
-            },
-            move || {
-                let s_resume = resume_state.clone();
+                let s = mcp_state.clone();
                 ui_menu_item(
-                    move || {
-                        let ver = update_skipped.get().unwrap_or_default();
-                        SharedString::from(tf(lang.get(), "update.action_resume", &[&ver]))
-                    },
-                    Some(IconName::Refresh),
+                    move || SharedString::from(t(lang.get(), "mcp.button")),
+                    Some(IconName::Globe),
                     None,
                     false,
-                    move || s_resume.resume_skipped_update(),
+                    move || s.open_mcp_guide(),
                 )
             },
         ));
+    }
+    if caps.web_api_token {
+        menu = menu.child(when(
+            move || api_required.get() || api_token.get().is_some(),
+            move || {
+                let s = token_state.clone();
+                ui_menu_item(
+                    move || SharedString::from(t(lang.get(), "api_token.button")),
+                    Some(IconName::FileKey),
+                    None,
+                    false,
+                    move || s.open_api_token_modal(false),
+                )
+            },
+        ));
+    }
+
+    if caps.self_updater {
+        menu = menu
+            .child(ui_menu_separator())
+            .child(ui_menu_item(
+                move || SharedString::from(update_label_state.update_menu_label(lang.get())),
+                Some(IconName::Download),
+                None,
+                move || {
+                    matches!(
+                        update_phase.get(),
+                        UpdatePhase::Checking
+                            | UpdatePhase::Downloading { .. }
+                            | UpdatePhase::Installing { .. }
+                    )
+                },
+                move || match update_state.update_phase.get_untracked() {
+                    UpdatePhase::Available { .. }
+                    | UpdatePhase::Failed {
+                        version: Some(_), ..
+                    } => {
+                        update_state.start_update();
+                    }
+                    UpdatePhase::ReadyToRestart { .. } => update_state.relaunch_after_update(),
+                    _ => update_state.check_for_updates(),
+                },
+            ))
+            .child(when(
+                move || {
+                    matches!(
+                        update_phase.get(),
+                        UpdatePhase::Available { .. }
+                            | UpdatePhase::Failed {
+                                version: Some(_),
+                                ..
+                            }
+                    )
+                },
+                move || {
+                    let s_skip = skip_state.clone();
+                    let s_check = check_now_state.clone();
+                    view()
+                        .flex_col()
+                        .child(ui_menu_item(
+                            move || SharedString::from(t(lang.get(), "update.action_skip")),
+                            Some(IconName::Close),
+                            None,
+                            false,
+                            move || s_skip.skip_available_update(),
+                        ))
+                        .child(ui_menu_item(
+                            move || SharedString::from(t(lang.get(), "menu.check_updates")),
+                            Some(IconName::Refresh),
+                            None,
+                            false,
+                            move || s_check.check_for_updates(),
+                        ))
+                },
+            ))
+            .child(when(
+                move || {
+                    update_skipped.get().is_some()
+                        && !matches!(
+                            update_phase.get(),
+                            UpdatePhase::Available { .. } | UpdatePhase::ReadyToRestart { .. }
+                        )
+                },
+                move || {
+                    let s_resume = resume_state.clone();
+                    ui_menu_item(
+                        move || {
+                            let ver = update_skipped.get().unwrap_or_default();
+                            SharedString::from(tf(lang.get(), "update.action_resume", &[&ver]))
+                        },
+                        Some(IconName::Refresh),
+                        None,
+                        false,
+                        move || s_resume.resume_skipped_update(),
+                    )
+                },
+            ));
+    }
     #[cfg(debug_assertions)]
     let menu = menu.child(ui_menu_separator()).child(ui_menu_item(
         move || SharedString::from(t(lang.get(), "nav.ui_gallery")),
@@ -364,8 +416,65 @@ fn collapsed_utilities(state: AppState) -> impl IntoElement {
         .child(more_actions_menu(menu_state, UiSize::Sm))
 }
 
+fn web_header_actions(state: AppState) -> impl IntoElement {
+    let caps = state.service.capabilities();
+    let lang = state.lang;
+    let server_info = state.server_info;
+    let api_required = state.api_token_required;
+    let api_token = state.api_token;
+    let mcp_state = state.clone();
+    let token_state = state;
+
+    let mut row = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .window_drag(false);
+
+    if caps.web_mcp_guide {
+        row = row.child(when(
+            move || server_info.get().is_some_and(|info| info.mcp.enabled),
+            move || {
+                let s = mcp_state.clone();
+                ui_button(
+                    move || SharedString::from(t(lang.get(), "mcp.button")),
+                    ButtonVariant::Outline,
+                    UiSize::Sm,
+                    Some(IconName::Globe),
+                    false,
+                    false,
+                    move || s.open_mcp_guide(),
+                )
+            },
+        ));
+    }
+
+    if caps.web_api_token {
+        row = row.child(when(
+            move || api_required.get() || api_token.get().is_some(),
+            move || {
+                let s = token_state.clone();
+                ui_icon_button(
+                    IconName::FileKey,
+                    "API Token",
+                    Some(move || SharedString::from(t(lang.get(), "api_token.button"))),
+                    ButtonVariant::Ghost,
+                    UiSize::Sm,
+                    false,
+                    false,
+                    move || s.open_api_token_modal(false),
+                )
+            },
+        ));
+    }
+
+    row
+}
+
 fn landing_header(state: AppState, left_nav: impl IntoElement) -> impl IntoElement {
     let sidebar_open = state.app_sidebar_open;
+    let web_state = state.clone();
     let util_state = state;
 
     view()
@@ -381,10 +490,19 @@ fn landing_header(state: AppState, left_nav: impl IntoElement) -> impl IntoEleme
                 .window_drag(false)
                 .child(left_nav),
         )
-        .child(when(
-            move || !sidebar_open.get(),
-            move || collapsed_utilities(util_state.clone()),
-        ))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .window_drag(false)
+                .child(web_header_actions(web_state))
+                .child(when(
+                    move || !sidebar_open.get(),
+                    move || collapsed_utilities(util_state.clone()),
+                )),
+        )
 }
 
 fn effective_header_width(sidebar_open: bool) -> Points {
@@ -478,7 +596,11 @@ fn inspector_header(state: AppState, left_nav: impl IntoElement) -> impl IntoEle
                 })),
         )
         .child(when(
-            move || !header_search_open.get() && has_result.get().is_some(),
+            move || {
+                !header_search_open.get()
+                    && has_result.get().is_some()
+                    && window().width >= px(768.0)
+            },
             move || inspector_header_tabs(tabs_state.clone(), tight),
         ))
         .child(
@@ -536,6 +658,7 @@ fn inspector_header(state: AppState, left_nav: impl IntoElement) -> impl IntoEle
                     move || !export_disabled_state.can_export_markdown(),
                     move || export_state.export_markdown_report(),
                 ))
+                .child(web_header_actions(util_state.clone()))
                 .child(when(
                     move || !sidebar_open.get(),
                     move || collapsed_utilities(util_state.clone()),
@@ -647,7 +770,7 @@ fn inline_header_search_bar(state: AppState) -> impl IntoElement {
         ))
 }
 
-fn inspector_header_tabs(state: AppState, tight: Memo<bool>) -> impl IntoElement {
+pub(crate) fn inspector_tabs_control(state: AppState, show_icons: bool) -> impl IntoElement {
     let lang = state.lang;
     let active_tab = state.active_tab;
     let selected_layer = state.selected_layer;
@@ -670,39 +793,42 @@ fn inspector_header_tabs(state: AppState, tight: Memo<bool>) -> impl IntoElement
         SharedString::from(format!("{} ({count})", t(lang.get(), "tab.findings")))
     };
 
+    ui_tabs(
+        vec![
+            TabOption::new(
+                InspectorTab::FileTree,
+                files_tab_label,
+                show_icons.then_some(IconName::Layers),
+            ),
+            TabOption::new(
+                InspectorTab::Treemap,
+                move || SharedString::from(t(lang.get(), "tab.treemap")),
+                show_icons.then_some(IconName::Treemap),
+            ),
+            TabOption::new(
+                InspectorTab::Findings,
+                findings_tab_label,
+                show_icons.then_some(IconName::Findings),
+            ),
+            TabOption::new(
+                InspectorTab::Dockerfile,
+                move || SharedString::from(t(lang.get(), "tab.dockerfile")),
+                show_icons.then_some(IconName::Dockerfile),
+            ),
+        ],
+        active_tab,
+        "Inspector workspace tabs",
+        move |tab| active_tab.set(tab),
+    )
+}
+
+fn inspector_header_tabs(state: AppState, tight: Memo<bool>) -> impl IntoElement {
     view()
         .min_w(px(0.0))
         .flex_shrink(1.0)
         .window_drag(false)
         .child(dynamic(move || {
-            let show_icons = !tight.get();
-            ui_tabs(
-                vec![
-                    TabOption::new(
-                        InspectorTab::FileTree,
-                        files_tab_label,
-                        show_icons.then_some(IconName::Layers),
-                    ),
-                    TabOption::new(
-                        InspectorTab::Treemap,
-                        move || SharedString::from(t(lang.get(), "tab.treemap")),
-                        show_icons.then_some(IconName::Treemap),
-                    ),
-                    TabOption::new(
-                        InspectorTab::Findings,
-                        findings_tab_label,
-                        show_icons.then_some(IconName::Findings),
-                    ),
-                    TabOption::new(
-                        InspectorTab::Dockerfile,
-                        move || SharedString::from(t(lang.get(), "tab.dockerfile")),
-                        show_icons.then_some(IconName::Dockerfile),
-                    ),
-                ],
-                active_tab,
-                "Inspector workspace tabs",
-                move |tab| active_tab.set(tab),
-            )
+            inspector_tabs_control(state.clone(), !tight.get())
         }))
 }
 
@@ -852,6 +978,7 @@ fn diff_header(state: AppState, left_nav: impl IntoElement) -> impl IntoElement 
                             }))
                     },
                 ))
+                .child(web_header_actions(util_state.clone()))
                 .child(when(
                     move || !sidebar_open.get(),
                     move || collapsed_utilities(util_state.clone()),

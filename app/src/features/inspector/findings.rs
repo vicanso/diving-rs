@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use diving_core::{DockerAnalyzeResult, DockerAnalyzeSummary};
+use diving_model::{DockerAnalyzeResult, DockerAnalyzeSummary};
 use nsh_core::prelude::*;
 
 use crate::domain::{AppState, compute_what_if_projection, format_bytes};

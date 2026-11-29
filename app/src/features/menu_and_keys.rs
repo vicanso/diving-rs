@@ -49,6 +49,7 @@ pub fn install_application_menu(state: AppState) {
 
 /// Registers per-window global keyboard bindings inside the active window's reactive tree.
 pub fn bind_global_keys(state: AppState) {
+    let caps = state.service.capabilities();
     let always = KeyOptions {
         when: When::Always,
         ..Default::default()
@@ -64,25 +65,31 @@ pub fn bind_global_keys(state: AppState) {
         l_state.focus_search_input();
     });
 
-    let o_state = state.clone();
-    on_key_with("mod+o", always, move |_| {
-        o_state.open_local_file_dialog();
-    });
+    if caps.local_file_picker {
+        let o_state = state.clone();
+        on_key_with("mod+o", always, move |_| {
+            o_state.open_local_file_dialog();
+        });
+    }
 
-    let shift_o_state = state.clone();
-    on_key_with("mod+shift+o", always, move |_| {
-        shift_o_state.open_local_picker();
-    });
+    if caps.local_runtimes {
+        let shift_o_state = state.clone();
+        on_key_with("mod+shift+o", always, move |_| {
+            shift_o_state.open_local_picker();
+        });
+    }
 
     let d_state = state.clone();
     on_key_with("mod+d", always, move |_| {
         d_state.open_compare_dialog();
     });
 
-    let comma_state = state.clone();
-    on_key_with("mod+,", always, move |_| {
-        comma_state.open_registry_settings();
-    });
+    if caps.registry_settings {
+        let comma_state = state.clone();
+        on_key_with("mod+,", always, move |_| {
+            comma_state.open_registry_settings();
+        });
+    }
 
     let r_state = state.clone();
     on_key_with("mod+r", always, move |_| {
@@ -155,6 +162,8 @@ pub fn bind_global_keys(state: AppState) {
     // `nsh_base::command`'s newer Escape binding continues to fire first.
     let esc_active = computed(move || {
         esc_state.registry_dialog_open.get()
+            || esc_state.api_token_modal_open.get()
+            || esc_state.mcp_guide_open.get()
             || esc_state.provenance_open.get()
             || esc_state.compare_dialog_open.get()
             || esc_state.local_picker_open.get()

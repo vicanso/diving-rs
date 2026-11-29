@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use diving_core::DockerAnalyzeResult;
+use diving_model::DockerAnalyzeResult;
 use nsh_core::prelude::*;
 
 use crate::domain::{AppState, format_dockerfile};

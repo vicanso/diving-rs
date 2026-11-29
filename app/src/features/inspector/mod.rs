@@ -8,19 +8,21 @@ pub mod treemap;
 
 use std::sync::Arc;
 
-use diving_core::{DockerAnalyzeResult, DockerAnalyzeSummary};
+use diving_model::{DockerAnalyzeResult, DockerAnalyzeSummary};
 use nsh_core::prelude::*;
 
 use crate::domain::{
-    AppState, InspectorTab, RegistryRetryTarget, format_bytes, format_runtime_compat,
-    image_source_kind,
+    AppState, InspectorTab, MobileInspectorPane, RegistryRetryTarget, format_bytes,
+    format_runtime_compat, image_source_kind,
 };
+use crate::features::title_bar::inspector_tabs_control;
 use crate::features::{active_failed_analyze_image, registry_auth_fix_button};
 use crate::i18n::{UiLang, format_user_error, localize_risk_tag, t, tf};
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, IconName, UiSize, danger, font_mono_family, success,
-    text_tertiary, theme, ui_badge, ui_banner, ui_button, ui_empty_state, ui_icon,
-    ui_popover_controlled, ui_resizable_split, ui_separator, warning,
+    BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, UiSize, danger,
+    font_mono_family, success, text_tertiary, theme, ui_badge, ui_banner, ui_button,
+    ui_empty_state, ui_icon, ui_popover_controlled, ui_resizable_split, ui_segmented, ui_separator,
+    warning,
 };
 
 /// Renders the full Inspector view once an analysis result is present.
@@ -120,14 +122,18 @@ pub fn inspector_workspace(state: AppState) -> impl IntoElement {
             let summary = summary.0;
 
             let retry_state = state.clone();
-            let split_state = state.clone();
-            let resize_state = state.clone();
             let left_max = px(480.0);
             let left_initial = px(state
                 .sidebar_width
                 .get_untracked()
                 .0
                 .clamp(260.0, left_max.0));
+            let layer_count = res.layers.len();
+            let narrow_mobile = computed(move || window().width < px(768.0));
+            let mobile_pane = state.mobile_inspector_pane;
+            let pane_state = state.clone();
+            let pane_res = res.clone();
+            let pane_summary = summary.clone();
 
             view()
                 .flex_1()
@@ -157,19 +163,115 @@ pub fn inspector_workspace(state: AppState) -> impl IntoElement {
                     )
                 })
                 .child(metric_ribbon(&state, &res, &summary, lang))
-                .child(view().flex_1().min_h(px(0.0)).child(ui_resizable_split(
-                    left_initial,
-                    px(260.0),
-                    left_max,
-                    layer_timeline::layer_timeline_panel(split_state.clone(), res.clone()),
-                    right_workspace(split_state, res.clone(), summary),
-                    move |sizes: &Vec<Points>| {
-                        if let Some(first) = sizes.first().copied() {
-                            resize_state.set_sidebar_width(first);
-                        }
-                    },
-                )))
-                .child(bottom_status_bar(state.clone()))
+                .child(dynamic(move || {
+                    if narrow_mobile.get() {
+                        let tab_state = pane_state.clone();
+                        let content_state = pane_state.clone();
+                        let content_res = pane_res.clone();
+                        let content_summary = pane_summary.clone();
+                        view()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex_col()
+                            .child(
+                                view()
+                                    .w_full()
+                                    .px_3()
+                                    .py_1p5()
+                                    .bg(move || theme().background)
+                                    .border_b_1()
+                                    .border_color(move || theme().border)
+                                    .child(
+                                        scroll()
+                                            .horizontal()
+                                            .w_full()
+                                            .child(inspector_tabs_control(tab_state, false)),
+                                    ),
+                            )
+                            .child(
+                                view()
+                                    .w_full()
+                                    .px_3()
+                                    .py_1p5()
+                                    .bg(move || theme().background)
+                                    .border_b_1()
+                                    .border_color(move || theme().border)
+                                    .child(ui_segmented(
+                                        vec![
+                                            SegmentOption::new(
+                                                MobileInspectorPane::Layers,
+                                                move || {
+                                                    SharedString::from(format!(
+                                                        "{} ({layer_count})",
+                                                        t(lang.get(), "mobile.view_layers")
+                                                    ))
+                                                },
+                                            ),
+                                            SegmentOption::new(
+                                                MobileInspectorPane::Workspace,
+                                                move || {
+                                                    SharedString::from(t(
+                                                        lang.get(),
+                                                        "mobile.view_workspace",
+                                                    ))
+                                                },
+                                            ),
+                                        ],
+                                        mobile_pane,
+                                        UiSize::Sm,
+                                        "Mobile view switcher",
+                                        move |next| mobile_pane.set(next),
+                                    )),
+                            )
+                            .child(view().flex_1().min_h(px(0.0)).flex_col().child(dynamic(
+                                move || {
+                                    match mobile_pane.get() {
+                                        MobileInspectorPane::Layers => {
+                                            layer_timeline::layer_timeline_panel(
+                                                content_state.clone(),
+                                                content_res.clone(),
+                                            )
+                                            .into_element()
+                                        }
+                                        MobileInspectorPane::Workspace => right_workspace(
+                                            content_state.clone(),
+                                            content_res.clone(),
+                                            content_summary.clone(),
+                                        )
+                                        .into_element(),
+                                    }
+                                },
+                            )))
+                            .into_element()
+                    } else {
+                        let desktop_state = pane_state.clone();
+                        let desktop_split = pane_state.clone();
+                        let desktop_resize = pane_state.clone();
+                        let desktop_res = pane_res.clone();
+                        let desktop_summary = pane_summary.clone();
+                        view()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex_col()
+                            .child(view().flex_1().min_h(px(0.0)).child(ui_resizable_split(
+                                left_initial,
+                                px(260.0),
+                                left_max,
+                                layer_timeline::layer_timeline_panel(
+                                    desktop_split.clone(),
+                                    desktop_res.clone(),
+                                ),
+                                right_workspace(desktop_split, desktop_res, desktop_summary),
+                                move |sizes: &Vec<Points>| {
+                                    if let Some(first) = sizes.first().copied() {
+                                        desktop_resize.set_sidebar_width(first);
+                                    }
+                                },
+                            )))
+                            .child(bottom_status_bar(desktop_state))
+                            .into_element()
+                    }
+                }))
                 .into_element()
         }))
 }
@@ -594,6 +696,7 @@ mod tests {
     use std::time::Duration;
 
     use diving_core::{Analyzer, ImageLayer, RuntimeCompat};
+    use diving_model::{FileTreeItem, Op};
     use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Size};
     use nsh_testing::{Headless, windowed_root};
 
@@ -777,5 +880,103 @@ mod tests {
             Duration::from_secs(2),
         )
         .expect("Inspector error banner dismissed");
+    }
+
+    #[component]
+    fn InspectorMobileResponsiveHarness() -> impl IntoElement {
+        let analyzer = Analyzer::builder().build().expect("ephemeral analyzer");
+        let state = AppState::new(DivingService::with_analyzer(analyzer));
+        provide_context(state.clone());
+
+        let res = Arc::new(DockerAnalyzeResult {
+            os: "linux".to_owned(),
+            arch: "amd64".to_owned(),
+            base_os: "alpine:3.20".to_owned(),
+            size: 7_000_000,
+            total_size: 10_000_000,
+            layers: vec![
+                ImageLayer {
+                    digest: "sha256:layer0".to_owned(),
+                    cmd: "FROM alpine:3.20".to_owned(),
+                    size: 5_000_000,
+                    unpack_size: 8_000_000,
+                    ..Default::default()
+                },
+                ImageLayer {
+                    digest: "sha256:layer1".to_owned(),
+                    cmd: "COPY app /usr/local/bin/app".to_owned(),
+                    size: 2_000_000,
+                    unpack_size: 2_000_000,
+                    ..Default::default()
+                },
+            ],
+            file_tree_list: vec![
+                vec![FileTreeItem {
+                    name: "etc".to_owned(),
+                    size: 120,
+                    op: Op::Added,
+                    mode: "drwxr-xr-x".to_owned(),
+                    children: vec![FileTreeItem {
+                        name: "alpine-release".to_owned(),
+                        size: 120,
+                        op: Op::Added,
+                        mode: "-rw-r--r--".to_owned(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                vec![FileTreeItem {
+                    name: "app".to_owned(),
+                    size: 2_000_000,
+                    op: Op::Added,
+                    mode: "-rwxr-xr-x".to_owned(),
+                    ..Default::default()
+                }],
+            ],
+            ..Default::default()
+        });
+        let summary = SharedRef::new(res.summary());
+        state.result.set(Some(res));
+        state.summary.set(Some(summary));
+        state.current_image.set("mobile-demo:v1".to_owned());
+        state.selected_layer.set(1);
+
+        view()
+            .flex_1()
+            .flex_col()
+            .bg(move || theme().background)
+            .child(inspector_workspace(state))
+    }
+
+    #[test]
+    fn mobile_narrow_viewport_switches_layers_and_returns_to_workspace_on_layer_select() {
+        let config = EngineConfig {
+            environment: Environment::default(),
+            viewport: Size::new(Points(390.0), Points(844.0)),
+            ..EngineConfig::new(
+                windowed_root::<InspectorMobileResponsiveHarness>().tokens(app_tokens()),
+            )
+        };
+        let mut app = Headless::start(config).expect("start mobile inspector harness");
+
+        app.wait_for_within("Modifications", Duration::from_secs(2))
+            .expect("Workspace pane active initially below 768pt");
+        assert!(app.shows("Layers (2)"));
+        assert!(app.shows("Inspector"));
+        assert!(app.shows("File Tree (1)"));
+        assert!(app.shows("Treemap"));
+        assert!(!app.shows("#N→1"));
+
+        app.press("Layers (2)").expect("switch to Layers pane");
+        app.wait_for_within("#N→1", Duration::from_secs(2))
+            .expect("layer timeline rendered");
+        assert!(app.shows("FROM alpine:3.20"));
+        assert!(!app.shows("Modifications"));
+
+        app.press("FROM alpine:3.20").expect("select layer 01 row");
+        app.wait_for_within("Modifications", Duration::from_secs(2))
+            .expect("clicking a layer returns to Inspector workspace");
+        assert!(!app.shows("#N→1"));
+        assert!(app.shows("FROM alpine:3.20"));
     }
 }

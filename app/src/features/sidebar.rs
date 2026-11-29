@@ -3,7 +3,7 @@
 use nsh_core::element::desktop::title_bar;
 use nsh_core::prelude::*;
 
-use crate::domain::{AppRoute, AppState, RecentImageEntry, UpdatePhase, format_bytes};
+use crate::domain::{AppRoute, AppState, RecentImageEntry, ServerInfo, UpdatePhase, format_bytes};
 use crate::features::title_bar::more_actions_menu;
 use crate::i18n::{UiLang, app_version_badge, t, tf};
 use crate::ui::{
@@ -94,16 +94,24 @@ fn section_heading(label: impl IntoReactive<SharedString>) -> impl IntoElement {
 }
 
 fn sidebar_workbench_nav(state: AppState) -> impl IntoElement {
+    let caps = state.service.capabilities();
     let lang = state.lang;
     let route = state.route;
+    let server_info = state.server_info;
+    let api_required = state.api_token_required;
+    let api_token = state.api_token;
+    let api_modal_open = state.api_token_modal_open;
+    let mcp_open = state.mcp_guide_open;
     let new_state = state.clone();
     let local_state = state.clone();
     let cmp_state = state.clone();
     let file_state = state.clone();
     let folder_state = state.clone();
     let reg_state = state.clone();
+    let mcp_state = state.clone();
+    let token_state = state.clone();
 
-    view()
+    let mut nav = view()
         .px_2p5()
         .pt_1()
         .pb_2()
@@ -118,48 +126,93 @@ fn sidebar_workbench_nav(state: AppState) -> impl IntoElement {
             Some("mod+n"),
             move || route.get() == AppRoute::Landing,
             move || new_state.navigate_home(),
-        ))
-        .child(ui_sidebar_item(
+        ));
+
+    if caps.local_runtimes {
+        nav = nav.child(ui_sidebar_item(
             move || SharedString::from(t(lang.get(), "sidebar.local_images")),
             IconName::Container,
             Some("mod+shift+o"),
             state.local_picker_open,
             move || local_state.open_local_picker(),
-        ))
-        .child(ui_sidebar_item(
-            move || SharedString::from(t(lang.get(), "sidebar.compare")),
-            IconName::Compare,
-            Some("mod+d"),
-            move || route.get() == AppRoute::Diff,
-            move || {
-                if cmp_state.diff_result.get_untracked().is_some() {
-                    cmp_state.route.set(AppRoute::Diff);
-                } else {
-                    cmp_state.open_compare_dialog();
-                }
-            },
-        ))
-        .child(ui_sidebar_item(
-            move || SharedString::from(t(lang.get(), "sidebar.open_file")),
-            IconName::FolderInput,
-            Some("mod+o"),
-            false,
-            move || file_state.open_local_file_dialog(),
-        ))
-        .child(ui_sidebar_item(
-            move || SharedString::from(t(lang.get(), "action.open_folder")),
-            IconName::FolderOpen,
-            None,
-            false,
-            move || folder_state.open_local_folder(),
-        ))
-        .child(ui_sidebar_item(
+        ));
+    }
+
+    nav = nav.child(ui_sidebar_item(
+        move || SharedString::from(t(lang.get(), "sidebar.compare")),
+        IconName::Compare,
+        Some("mod+d"),
+        move || route.get() == AppRoute::Diff,
+        move || {
+            if cmp_state.diff_result.get_untracked().is_some() {
+                cmp_state.route.set(AppRoute::Diff);
+            } else {
+                cmp_state.open_compare_dialog();
+            }
+        },
+    ));
+
+    if caps.local_file_picker {
+        nav = nav
+            .child(ui_sidebar_item(
+                move || SharedString::from(t(lang.get(), "sidebar.open_file")),
+                IconName::FolderInput,
+                Some("mod+o"),
+                false,
+                move || file_state.open_local_file_dialog(),
+            ))
+            .child(ui_sidebar_item(
+                move || SharedString::from(t(lang.get(), "action.open_folder")),
+                IconName::FolderOpen,
+                None,
+                false,
+                move || folder_state.open_local_folder(),
+            ));
+    }
+
+    if caps.registry_settings {
+        nav = nav.child(ui_sidebar_item(
             move || SharedString::from(t(lang.get(), "menu.registries")),
             IconName::FileKey,
             Some("mod+,"),
             state.registry_dialog_open,
             move || reg_state.open_registry_settings(),
-        ))
+        ));
+    }
+
+    if caps.web_mcp_guide {
+        nav = nav.child(when(
+            move || server_info.get().is_some_and(|info| info.mcp.enabled),
+            move || {
+                let s = mcp_state.clone();
+                ui_sidebar_item(
+                    move || SharedString::from(t(lang.get(), "mcp.button")),
+                    IconName::Globe,
+                    None,
+                    mcp_open,
+                    move || s.open_mcp_guide(),
+                )
+            },
+        ));
+    }
+
+    if caps.web_api_token {
+        nav = nav.child(when(
+            move || api_required.get() || api_token.get().is_some(),
+            move || {
+                let s = token_state.clone();
+                ui_sidebar_item(
+                    move || SharedString::from(t(lang.get(), "api_token.button")),
+                    IconName::FileKey,
+                    None,
+                    api_modal_open,
+                    move || s.open_api_token_modal(false),
+                )
+            },
+        ));
+    }
+
+    nav
 }
 
 fn format_recent_meta(entry: &RecentImageEntry, lang: UiLang) -> String {
@@ -180,13 +233,24 @@ fn format_recent_meta(entry: &RecentImageEntry, lang: UiLang) -> String {
 }
 
 fn sidebar_recent_list(state: AppState) -> impl IntoElement {
+    let caps = state.service.capabilities();
     let lang = state.lang;
     let recent = state.recent_images;
+    let server_info = state.server_info;
     let route = state.route;
     let current_image = state.current_image;
     let arch_input = state.arch_input;
     let result_sig = state.result;
     let clear_state = state.clone();
+    let server_state = state.clone();
+    let web_recent = caps.web_mcp_guide;
+    let show_server_recent = move || {
+        web_recent
+            && recent.get().is_empty()
+            && server_info
+                .get()
+                .is_some_and(|info| !info.images.is_empty())
+    };
 
     view()
         .flex_1()
@@ -229,7 +293,7 @@ fn sidebar_recent_list(state: AppState) -> impl IntoElement {
                     .flex_col()
                     .gap_0p5()
                     .child(when(
-                        move || recent.get().is_empty(),
+                        move || recent.get().is_empty() && !show_server_recent(),
                         move || {
                             text(move || t(lang.get(), "sidebar.recent_empty"))
                                 .px_2()
@@ -238,6 +302,28 @@ fn sidebar_recent_list(state: AppState) -> impl IntoElement {
                                 .text_color(text_tertiary)
                         },
                     ))
+                    .child(when(show_server_recent, move || {
+                        let row_state = server_state.clone();
+                        each(
+                            move || {
+                                server_info
+                                    .get()
+                                    .map(|info| info.images)
+                                    .unwrap_or_default()
+                            },
+                            |img: &String| img.clone(),
+                            move |img_sig, _| {
+                                let click_state = row_state.clone();
+                                ui_sidebar_item(
+                                    move || SharedString::from(img_sig.get()),
+                                    IconName::Layers,
+                                    None,
+                                    false,
+                                    move || click_state.analyze(img_sig.get_untracked(), None),
+                                )
+                            },
+                        )
+                    }))
                     .child(each(
                         move || recent.get(),
                         |entry: &RecentImageEntry| format!("{}@{}", entry.image, entry.arch),
@@ -299,25 +385,39 @@ fn sidebar_recent_list(state: AppState) -> impl IntoElement {
         )
 }
 
+fn sidebar_version_label(web_mode: bool, server_info: Option<ServerInfo>) -> String {
+    if web_mode && let Some(info) = server_info {
+        let ver = info.version.trim().trim_start_matches('v');
+        if !ver.is_empty() {
+            return format!("v{ver}");
+        }
+    }
+    app_version_badge()
+}
+
 fn sidebar_footer(state: AppState) -> impl IntoElement {
+    let caps = state.service.capabilities();
     let lang = state.lang;
     let appearance = state.appearance;
     let update_phase = state.update_phase;
+    let server_info = state.server_info;
     let palette_state = state.clone();
     let theme_state = state.clone();
     let lang_state = state.clone();
     let menu_state = state.clone();
     let update_card_state = state;
 
-    view()
+    let mut col = view()
         .w_full()
         .px_3()
         .py_2p5()
         .flex_col()
         .gap_2()
         .border_t_1()
-        .border_color(move || theme().sidebar_border)
-        .child(dynamic(move || {
+        .border_color(move || theme().sidebar_border);
+
+    if caps.self_updater {
+        col = col.child(dynamic(move || {
             let card_state = update_card_state.clone();
             match update_phase.get() {
                 UpdatePhase::Available { version, .. } => {
@@ -471,93 +571,94 @@ fn sidebar_footer(state: AppState) -> impl IntoElement {
                 }
                 _ => view().into_element(),
             }
-        }))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1p5()
-                        .child(ui_icon(IconName::Logo, px(16.0), move || theme().primary))
-                        .child(
-                            text(move || t(lang.get(), "app.title"))
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(
-                            text(app_version_badge())
-                                .text_xs()
-                                .font_family(font_mono_family())
-                                .text_color(text_tertiary),
-                        ),
-                )
-                .child(more_actions_menu(menu_state, UiSize::Xs)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(ui_icon_button(
-                            IconName::Search,
-                            "Open Command Palette",
-                            Some(move || SharedString::from(t(lang.get(), "tooltip.open_palette"))),
+        }));
+    }
+
+    col.child(
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .child(ui_icon(IconName::Logo, px(16.0), move || theme().primary))
+                    .child(
+                        text(move || t(lang.get(), "app.title"))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().foreground),
+                    )
+                    .child(
+                        text(move || sidebar_version_label(caps.web_mcp_guide, server_info.get()))
+                            .text_xs()
+                            .font_family(font_mono_family())
+                            .text_color(text_tertiary),
+                    ),
+            )
+            .child(more_actions_menu(menu_state, UiSize::Xs)),
+    )
+    .child(
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(ui_icon_button(
+                        IconName::Search,
+                        "Open Command Palette",
+                        Some(move || SharedString::from(t(lang.get(), "tooltip.open_palette"))),
+                        ButtonVariant::Ghost,
+                        UiSize::Xs,
+                        false,
+                        false,
+                        move || palette_state.toggle_command_palette(),
+                    ))
+                    .child(dynamic(move || {
+                        let cycle = theme_state.clone();
+                        let icon = appearance_icon(appearance.get());
+                        ui_icon_button(
+                            icon,
+                            "Switch color theme",
+                            Some(move || SharedString::from(t(lang.get(), "theme.cycle_tooltip"))),
                             ButtonVariant::Ghost,
                             UiSize::Xs,
                             false,
                             false,
-                            move || palette_state.toggle_command_palette(),
-                        ))
-                        .child(dynamic(move || {
-                            let cycle = theme_state.clone();
-                            let icon = appearance_icon(appearance.get());
-                            ui_icon_button(
-                                icon,
-                                "Switch color theme",
-                                Some(move || {
-                                    SharedString::from(t(lang.get(), "theme.cycle_tooltip"))
-                                }),
-                                ButtonVariant::Ghost,
-                                UiSize::Xs,
-                                false,
-                                false,
-                                move || cycle.cycle_appearance(),
-                            )
-                        })),
-                )
-                .child(ui_segmented(
-                    vec![
-                        SegmentOption::new(UiLang::En, "EN"),
-                        SegmentOption::new(UiLang::Zh, "中"),
-                    ],
-                    lang,
-                    UiSize::Xs,
-                    "Display language",
-                    move |next| lang_state.set_lang(next),
-                )),
-        )
+                            move || cycle.cycle_appearance(),
+                        )
+                    })),
+            )
+            .child(ui_segmented(
+                vec![
+                    SegmentOption::new(UiLang::En, "EN"),
+                    SegmentOption::new(UiLang::Zh, "中"),
+                ],
+                lang,
+                UiSize::Xs,
+                "Display language",
+                move |next| lang_state.set_lang(next),
+            )),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Arc;
     use std::time::Duration;
 
     use diving_core::DockerAnalyzeResult;
     use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Size};
-    use nsh_testing::{Headless, windowed_root};
+    use nsh_testing::{Headless, StubNetwork, StubResponse, windowed_root};
 
     use super::*;
     use crate::domain::DivingService;
@@ -679,5 +780,48 @@ mod tests {
             .expect("switch to downloading state");
         app.wait_for_within("正在下载 v9.9.9（50%）…", Duration::from_secs(3))
             .expect("ZH live download progress shown");
+    }
+
+    #[component]
+    fn WebSidebarHarness() -> impl IntoElement {
+        let state = AppState::new(DivingService::web_with_origin(
+            "https://diving.example.com/",
+        ));
+        provide_context(state.clone());
+        state.refresh_server_info();
+        app_sidebar(state)
+    }
+
+    #[test]
+    fn web_sidebar_hides_desktop_items_and_renders_mcp_nav_when_enabled() {
+        let mut resp = StubResponse::default();
+        resp.status = 200;
+        resp.headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+        resp.body = br#"{"images":["redis:alpine"],"version":"0.12.3-web","mcp":{"enabled":true,"tokenRequired":false}}"#.to_vec();
+
+        let routes = HashMap::from([(
+            "GET https://diving.example.com/api/latest-images".to_owned(),
+            resp,
+        )]);
+        let config = EngineConfig {
+            environment: Environment {
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(400.0), Points(820.0)),
+            network: Some(Arc::new(StubNetwork::new(routes))),
+            ..EngineConfig::new(windowed_root::<WebSidebarHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start_at_page(config, "https://diving.example.com/")
+            .expect("start Web sidebar harness");
+
+        app.wait_for_within("MCP", Duration::from_secs(3))
+            .expect("MCP nav entry rendered when server reports mcp.enabled");
+        assert!(app.shows("redis:alpine"));
+        assert!(app.shows("v0.12.3-web"));
+        assert!(!app.shows("Open File…"));
+        assert!(!app.shows("Local Images"));
+        assert!(!app.shows("Open OCI folder…"));
+        assert!(!app.shows("Registries…"));
     }
 }

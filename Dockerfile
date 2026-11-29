@@ -1,13 +1,33 @@
-# Stage 1: build the React frontend.
-FROM node:24-alpine AS webbuilder
+# Stage 1: build the NSH Web frontend (wasm32 static site) into crates/diving-web/dist/.
+FROM --platform=$BUILDPLATFORM rust:1.100.0 AS webbuilder
+
+ARG NSH_VERSION=v0.7.2
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends clang llvm \
+  && rm -rf /var/lib/apt/lists/* \
+  && rustup target add wasm32-unknown-unknown \
+  && case "$(uname -m)" in \
+       x86_64)  NSH_PLATFORM=linux-x86_64 ;; \
+       aarch64) NSH_PLATFORM=linux-arm64 ;; \
+       *) echo "unsupported build arch: $(uname -m)" >&2; exit 1 ;; \
+     esac \
+  && asset="nsh-${NSH_PLATFORM}.tar.gz" \
+  && base_url="https://github.com/longbridge/nsh/releases/download/${NSH_VERSION}" \
+  && mkdir -p /tmp/nsh-dl \
+  && curl -fsSL --retry 3 "${base_url}/${asset}" -o "/tmp/nsh-dl/${asset}" \
+  && curl -fsSL --retry 3 "${base_url}/${asset}.sha256" -o "/tmp/nsh-dl/${asset}.sha256" \
+  && (cd /tmp/nsh-dl && sha256sum -c "${asset}.sha256") \
+  && tar -xzf "/tmp/nsh-dl/${asset}" -C /usr/local \
+  && rm -rf /tmp/nsh-dl
+
+ENV PATH="/usr/local/nsh/bin:${PATH}"
 
 WORKDIR /diving-rs
-COPY Makefile ./
-COPY web ./web
-RUN apk update \
-  && apk add git make \
-  && mkdir -p crates/diving-web \
-  && make build-web
+COPY Makefile Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY app ./app
+RUN nsh --version && make build-web
 
 # Stage 2: build the Rust web binary against glibc (Debian). Pinned Rust
 # version for reproducible builds; the non-slim base already ships

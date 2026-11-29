@@ -12,9 +12,10 @@ use nsh_core::prelude::*;
 
 use crate::domain::{AppRoute, AppState, DivingService, UpdatePhase};
 use crate::features::{
-    app_sidebar, bind_global_keys, command_palette_overlay, compare_dialog, content_header_bar,
-    diff_workspace, file_preview_sheet, inspector_workspace, install_application_menu,
-    landing_view, local_picker_dialog, provenance_dialog, registry_auth_dialog,
+    api_token_dialog, app_sidebar, bind_global_keys, command_palette_overlay, compare_dialog,
+    content_header_bar, diff_workspace, file_preview_sheet, inspector_workspace,
+    install_application_menu, landing_view, local_picker_dialog, mcp_guide_dialog,
+    provenance_dialog, registry_auth_dialog,
 };
 use crate::i18n::{t, tf};
 use crate::ui::{
@@ -40,6 +41,7 @@ pub fn App() -> impl IntoElement {
 
     let state = AppState::new(DivingService::new());
     state.startup_update_tasks();
+    state.init_web_launch();
     provide_context(state.clone());
     install_application_menu(state.clone());
 
@@ -142,6 +144,8 @@ pub fn App() -> impl IntoElement {
                 .child(local_picker_dialog(state.clone()))
                 .child(provenance_dialog(state.clone()))
                 .child(registry_auth_dialog(state.clone()))
+                .child(api_token_dialog(state.clone()))
+                .child(mcp_guide_dialog(state.clone()))
                 .child(command_palette_overlay(state))
         })
 }

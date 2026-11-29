@@ -4,6 +4,10 @@
 //! `registry:port/user/name:tag`, nested namespaces (`ghcr.io/a/b/c:tag`),
 //! `file://` / `docker://` / `podman://` / `container://` protocols, and `?arch=` query params.
 
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
 /// Default Docker Hub registry (v2 API base).
 pub const REGISTRY_DOCKER_HUB: &str = "https://index.docker.io/v2";
 pub const REGISTRY_LOCAL_FILE: &str = "local-file";
@@ -265,6 +269,102 @@ pub fn parse_image_info(image: &str) -> ImageInfo {
     }
 }
 
+/// Per-registry authentication, custom header, and HTTP/TLS transport rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RegistryRule {
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    pub insecure_http: bool,
+    pub insecure_skip_tls_verify: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca_cert: Option<String>,
+}
+
+/// Normalizes a registry host or wildcard pattern (`https://Host.Example:5000/v2` -> `host.example:5000`).
+pub fn normalize_registry_host_pattern(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_scheme = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else {
+        trimmed
+    };
+    without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn is_docker_hub_host(host: &str) -> bool {
+    matches!(
+        host,
+        "index.docker.io" | "registry-1.docker.io" | "docker.io"
+    )
+}
+
+fn strip_port_from_host(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else if host.matches(':').count() == 1 {
+        host.split(':').next().unwrap_or(host)
+    } else {
+        host
+    }
+}
+
+/// Returns `true` if `pattern` (exact host[:port] or `*.domain[:port]`) matches `target_host`.
+pub fn registry_host_matches(pattern: &str, target_host: &str) -> bool {
+    match_host_specificity(pattern, target_host).is_some()
+}
+
+/// Scores how specifically `pattern` matches `target_host` (`(2, _)` exact, `(1, len)` wildcard).
+#[doc(hidden)]
+pub fn match_host_specificity(pattern: &str, target_host: &str) -> Option<(u8, usize)> {
+    let pat = normalize_registry_host_pattern(pattern);
+    let target = normalize_registry_host_pattern(target_host);
+    if pat.is_empty() || target.is_empty() {
+        return None;
+    }
+    if pat == target || (is_docker_hub_host(&pat) && is_docker_hub_host(&target)) {
+        return Some((2, usize::MAX));
+    }
+    let suffix = pat.strip_prefix('*')?;
+    if !suffix.starts_with('.') || suffix.len() <= 1 {
+        return None;
+    }
+    if suffix.contains(':') {
+        (target.ends_with(suffix) && target.len() > suffix.len()).then_some((1, pat.len()))
+    } else {
+        let bare = strip_port_from_host(&target);
+        (bare.ends_with(suffix) && bare.len() > suffix.len()).then_some((1, pat.len()))
+    }
+}
+
+pub fn registry_host(registry_url: &str) -> Option<String> {
+    let s = registry_url
+        .strip_prefix("https://")
+        .or_else(|| registry_url.strip_prefix("http://"))
+        .unwrap_or(registry_url);
+    let host = s.split('/').next().unwrap_or("").trim();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,5 +572,26 @@ mod tests {
         let info = parse_image_info("file:///tmp/dir?name/oci");
         assert_eq!(info.name, "/tmp/dir?name/oci");
         assert_eq!(info.arch, "");
+    }
+
+    #[test]
+    fn registry_host_strips_scheme_and_v2() {
+        assert_eq!(
+            registry_host("https://ghcr.io/v2").as_deref(),
+            Some("ghcr.io")
+        );
+        assert_eq!(
+            registry_host("https://localhost:5000/v2").as_deref(),
+            Some("localhost:5000")
+        );
+        assert_eq!(
+            registry_host("https://index.docker.io/v2").as_deref(),
+            Some("index.docker.io")
+        );
+        assert!(registry_host_matches(
+            "*.corp.internal",
+            "reg.corp.internal"
+        ));
+        assert!(registry_host_matches("docker.io", "index.docker.io"));
     }
 }

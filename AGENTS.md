@@ -4,12 +4,13 @@ This file provides guidance to coding agents when working with code in this repo
 
 ## Project Overview
 
-**diving-rs** is a Rust-based workspace for analyzing Docker/OCI image layers to understand space usage, wasted bytes, secrets, duplicates, and runtime compatibility. It produces three core deliverables across a 4-crate Cargo workspace, plus a standalone native desktop GUI:
+**diving-rs** is a Rust-based workspace for analyzing Docker/OCI image layers to understand space usage, wasted bytes, secrets, duplicates, and runtime compatibility. It produces deliverables across a 5-crate Cargo workspace plus the unified Native Shell (`nsh 0.7.2`) app in `app/`:
+- **`diving-model`** (`crates/diving-model`, published library): wasm-safe domain data models, heuristics, i18n, and recommendation types shared between the core engine and `app/`.
 - **`diving-core`** (`crates/diving-core`, published library): pure Rust async analysis engine (`Analyzer::builder()...build()`) with isolated per-instance caches, singleflight deduplication, registry allowlist, progress callbacks, image diffing, Markdown rendering, and CI gates (no web framework, CLI, TUI, or config-file I/O).
 - **`diving-app`** (`crates/diving-app`, published internal helper crate): shared YAML `~/.diving/config.yml` loader, AI report generation, multi-channel outbound notifications (WeCom, Feishu, DingTalk, Slack, generic webhook), logging, and `Analyzer` factories.
-- **`diving`** (`crates/diving`, published binary): standalone terminal TUI (ratatui) and CLI / CI gate / `diving diff` tool. Compiles without Node/yarn or web assets.
-- **`diving-web`** (`crates/diving-web`, `publish = false`): standalone Axum HTTP server, embedded React SPA (`web/` -> `crates/diving-web/dist/`), MCP `/mcp` endpoint, and inbound `POST /api/webhook` runner packaged in the `vicanso/diving` Docker image.
-- **`nsh-app-diving`** (`app/`, excluded from root Cargo workspace): standalone native desktop app (**Diving Desktop**, built with `nsh 0.7.0`) backed directly by `diving-core` & `diving-app`.
+- **`diving`** (`crates/diving`, published binary): standalone terminal TUI (ratatui) and CLI / CI gate / `diving diff` tool. Compiles without NSH/web assets.
+- **`diving-web`** (`crates/diving-web`, `publish = false`): standalone Axum HTTP server, embedded NSH Web UI (`app/` -> `crates/diving-web/dist/`), MCP `/mcp` endpoint, and inbound `POST /api/webhook` runner packaged in the `vicanso/diving` Docker image.
+- **`nsh-app-diving`** (`app/`, excluded from root Cargo workspace): unified Native Shell (`nsh 0.7.2`) GUI app building both **Diving Desktop** (native macOS/Linux/Windows backed by `diving-core` & `diving-app`) and the **Diving Web UI** (`wasm32-unknown-unknown` backed by HTTP `WebBackend` against `diving-web`).
 
 The core engine fetches image metadata from registries (Docker Hub, private registries with credentials), a local docker/podman client, or saved images (`docker save` tar, OCI archive tar, OCI layout directory), decompresses layers, and provides detailed file-level visibility into what's consuming space.
 
@@ -33,17 +34,17 @@ Build system uses **Cargo** workspace and **Make** for orchestration.
 ```bash
 # Three build forms
 make build-lib          # Build diving-core release library
-make build-bin          # Build diving CLI/TUI release binary (no Node/web needed)
-make build-web-bin      # Build React frontend into crates/diving-web/dist/ + release diving-web
+make build-bin          # Build diving CLI/TUI release binary (no NSH/web needed)
+make build-web-bin      # Build NSH Web UI into crates/diving-web/dist/ + release diving-web
 
 # Web frontend & dev
-make build-web          # Build React frontend into crates/diving-web/dist/
+make build-web          # Package app/ for Web (wasm32) and stage .br assets into crates/diving-web/dist/
 make dev-web            # Watch-based dev for diving-web
 make dev                # Run CLI/TUI mode with test image (redis:alpine)
 make dev-docker         # Run with local docker client
 make dev-ci             # Run with CI mode enabled
 
-# Native Desktop App (Diving Desktop via nsh 0.7.0)
+# Native Desktop App (Diving Desktop via nsh 0.7.2)
 make dev-app            # Run Diving Desktop on macOS (nsh run --target macos)
 make test-app           # Run fmt/clippy/Rust tests + nsh check + nsh test in app/
 make build-app          # Build desktop nsh runtime artifacts
@@ -123,11 +124,12 @@ The workspace separates the reusable analysis engine (`diving-core`) from applic
 
 6. **Output Rendering**
    - **Terminal**: TUI interface via `crates/diving/src/ui/`
-   - **Web**: JSON API via `crates/diving-web/src/controller.rs` → React frontend in `web/src/`
+   - **Web**: JSON API via `crates/diving-web/src/controller.rs` → NSH Web UI built from `app/` (`wasm32-unknown-unknown`)
    - **Markdown** (`crates/diving-core/src/markdown.rs`): `-o report.md` / `-o -`, also the payload for AI / outbound webhooks
 
 ### Workspace Structure
 
+- **`crates/diving-model/`**: Wasm-safe shared image/diff/recommendation/i18n models
 - **`crates/diving-core/`**: Pure analysis engine library
   - `analyzer.rs`: `Analyzer`, `AnalyzerBuilder`, `AnalyzeOptions`, `PreviewOptions`, auth-scoped singleflight, `Weak`-ref TTL memory cache, concurrency `Semaphore`, policy enforcement
   - `image/`: split domain modules (`model.rs`, `local.rs`, `scan.rs`, `registry.rs`, `pipeline.rs`, `image_ref.rs`, `registry_auth.rs`, `layer.rs`, `oci_image.rs`, `elf.rs`)
@@ -137,33 +139,18 @@ The workspace separates the reusable analysis engine (`diving-core`) from applic
   - `config.rs`: YAML `~/.diving/config.yml` loader returning `Result<LoadedConfig, String>` + `build_http_client`, `build_cli_analyzer`, `build_web_analyzer`
   - `ai.rs`, `notify.rs`, `wecom.rs`, `summary.rs`, `logging.rs`, `env_util.rs`
 - **`crates/diving/`**: Standalone CLI / TUI / CI binary (`src/main.rs`, `src/cli.rs`, `src/ui/*`)
-- **`crates/diving-web/`**: Standalone HTTP / MCP / Webhook binary + React SPA embed (`build.rs`, `src/{main,lib,state,error,http_util,dist,middleware,controller,mcp,webhook}.rs`)
-- **`app/`**: Native Desktop app (`nsh 0.7.0`, `DESIGN.md`, `theme.json`, `nsh.json`):
-  - `src/domain/`: pure derivations (`model.rs`, `treemap.rs`), Tokio `DivingService` (`service.rs`), persistent reactive `AppState` (`state.rs`)
+- **`crates/diving-web/`**: Standalone HTTP / MCP / Webhook binary + embedded NSH Web UI (`build.rs`, `src/{main,lib,state,error,http_util,dist,middleware,controller,mcp,webhook}.rs`)
+- **`app/`**: Unified NSH Desktop + Web app (`nsh 0.7.2`, `DESIGN.md`, `theme.json`, `nsh.json`, `web-host.js`):
+  - `src/domain/`: pure derivations (`model.rs`, `treemap.rs`), dual-backend `DivingService` (`service/{mod,local,web}.rs`), URL launch/history routing (`launch.rs`), persistent reactive `AppState` (`state.rs`)
   - `src/ui/`: token-backed component library (`theme.rs`, `motion.rs`, `button.rs`, `controls.rs`, `data.rs`, `input.rs`, `overlay.rs`, `tabs.rs`, `code.rs`, `gallery.rs`)
-  - `src/features/`: desktop views & overlays (`sidebar.rs`, `title_bar.rs`, `landing.rs`, `inspector/{mod,layer_timeline,file_tree,treemap,findings,dockerfile}.rs`, `diff.rs`, `local_picker.rs`, `file_preview_sheet.rs`, `command_palette.rs`, `menu_and_keys.rs`)
+  - `src/features/`: views & overlays (`sidebar.rs`, `title_bar.rs`, `landing.rs`, `inspector/{mod,layer_timeline,file_tree,treemap,findings,dockerfile}.rs`, `diff.rs`, `local_picker.rs`, `file_preview_sheet.rs`, `command_palette.rs`, `menu_and_keys.rs`, `api_token_dialog.rs`, `mcp_guide_dialog.rs`)
 
-### Web Frontend (`web/`)
+### Unified NSH Frontend (`app/`)
 
-- **Framework**: React 19 + TypeScript + Vite + Ant Design (function components + hooks)
-- **Entry point**: `web/src/main.tsx` → `web/src/App.tsx`
-- **Source layout**:
-  - `App.tsx`: state + layout wiring (search flow, layer filter, dark-mode hook)
-  - `types.ts`: API/view-model interfaces
-  - `analysis.ts`: pure computation — summary derivation, file-tree flattening for the virtualized list, final-filesystem tree + squarified layout for the treemap
-  - `components.tsx`: memoized report cards + `VirtualFileTree` (with file preview) + `ImageTreemap` (two directory levels, colored by the top three layers) + `SearchBar` + `McpGuide` (header MCP button and setup dialog; shown when `/api/latest-images` reports `mcp.enabled`)
-  - `diff.tsx`: `?base=…&target=…` view (`/api/diff`) and the report's **Compare with…** button
-  - `icons.tsx`: inline SVG icons
-- **Perf notes**: file-tree rows are `useMemo`-cached and filter changes go through `useDeferredValue`, so keyword typing stays responsive on huge trees; report cards are `memo`-ized
-- **Key Components**:
-  - Image search with architecture selection (amd64/arm64)
-  - Layer navigation and file tree viewer (expandable, filterable)
-  - Wasted space summary with file deletion candidates
-  - Large modified files detection
-  - Dark mode support
-- **Build**: `yarn install && yarn build` outputs to `web/dist/`, copied into `crates/diving-web/dist/` by `make build-web` and embedded in `diving-web` via `rust-embed`
-- **Fonts**: IBM Plex is bundled (`web/src/fonts.css`, latin woff2 from the `@fontsource` packages) — no external font request, so the UI works on networks that cannot reach a font CDN
-- **Internationalization**: `web/src/i18n/` (en.ts, zh.ts)
+- **Framework**: Pure Rust + [Native Shell](https://nsh.dev) (`nsh 0.7.2`), compiling natively for macOS/Linux/Windows (`LocalBackend`) and to `wasm32-unknown-unknown` for browsers (`WebBackend`)
+- **Capability-Driven Backends**: `DivingService` switches UI features at runtime via `BackendCapabilities` (`local_runtimes`, `local_file_picker`, `registry_settings`, `self_updater` on Desktop; `web_api_token`, `web_mcp_guide`, `url_routing`, and browser `web-host.js` downloads via `host_call` on Web)
+- **Packaging & Serving**: `make build-web` runs `nsh package --target web --out .nsh/out` and stages pre-compressed `.br` assets (plus uncompressed non-`.br` icons/HTML/manifest assets) into `crates/diving-web/dist/`. `crates/diving-web/src/dist.rs` embeds them via `rust-embed`, serves `.br` directly with zero CPU to Brotli clients (`Accept-Encoding: br` + `Vary: Accept-Encoding`), and transparently decompresses on demand via `brotli-decompressor` for non-Brotli clients (which `CompressionLayer` gzips when accepted)
+- **Internationalization**: `app/src/i18n.rs` (EN / ZH) and `crates/diving-model/src/i18n.rs`
 
 ### Key Abstractions
 
@@ -260,7 +247,7 @@ CI/CD via GitHub Actions (`.github/workflows/publish.yml`):
 - **Docker**: Multi-arch `diving-web` image (`linux/amd64`, `linux/arm64`) pushed to Docker Hub (`vicanso/diving`)
 - **Nightly** (`.github/workflows/nightly.yml`): Triggered locally via `make nightly` (pushes `nightly` tag), daily scheduled, or via manual `workflow_dispatch`; publishes rolling `nightly` CLI binaries, Diving Desktop packages (macOS universal, Linux `x86_64`/`aarch64`, Windows `x86_64`/`aarch64`), `SHA256SUMS.txt`, and multi-arch `vicanso/diving:nightly`
 
-Only Docker web builds (`diving-web`) run `make build-web`.
+- **Multi-Platform Build** notes: Only `diving-web` / Docker web builds run `make build-web`. (`make build-bin` / musl / desktop builds need no web staging.)
 
 ## Error Handling
 
@@ -279,11 +266,11 @@ Only Docker web builds (`diving-web`) run `make build-web`.
 
 ## Testing & Development Patterns
 
-- Unit tests live inline (`#[cfg(test)]`) across all 4 crates (`cargo test --workspace`)
+- Unit tests live inline (`#[cfg(test)]`) across the 5 workspace crates (`cargo test --workspace`) and `app/` (`make test-app`)
 - Integration tests in `crates/diving-core/tests/` (`analyze_local`, `offline_fallback`, `analyzer_api`) and `crates/diving-web/tests/` (`mcp_http`, `webhook_push`) run completely isolated with ephemeral `TempDir` caches (never reading/writing `~/.diving`)
-- CI (`.github/workflows/test.yml`) verifies `diving-core` & `diving` compile without web assets, then runs `make build-web`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`
+- CI (`.github/workflows/test.yml`) verifies `diving-core` & `diving` compile without web assets, runs `make build-web` + `app/` `wasm32` clippy, and runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`
 - For terminal: `make dev` (`redis:alpine`), `make dev-docker` (`docker://redis:alpine`), `CI=true make dev`
-- For web: `make dev-web` (backend) + `cd web && yarn dev` (Vite dev server)
+- For web dev: `make dev-web` (`diving-web` backend) + `make build-web` (or `cd app && nsh run --target web`)
 
 ## Dependency Notes
 

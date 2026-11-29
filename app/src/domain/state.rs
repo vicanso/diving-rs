@@ -1,41 +1,70 @@
 //! Root application state (`AppState`) with storage persistence and stale-result guards.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
+use std::cell::Cell;
+use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeMap;
+use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::env::consts;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::SystemTime;
 
+#[cfg(target_arch = "wasm32")]
+use chrono::DateTime;
+#[cfg(not(target_arch = "wasm32"))]
 use chrono::Local;
+#[cfg(not(target_arch = "wasm32"))]
 use diving_app::config::merge_registry_rules;
-use diving_core::{
+#[cfg(not(target_arch = "wasm32"))]
+use diving_core::{is_local_runtime_installed, ordered_local_runtimes};
+use diving_model::{
     BaseLayerMode, DiffOptions, DockerAnalyzeResult, DockerAnalyzeSummary, FileTreeItem, ImageDiff,
     ImagePreview, LocalContainerImage, LocalRuntime, ProgressEvent, RegistryRule,
-    build_recommendations, is_image_in_use_error, normalize_registry_host_pattern,
-    registry_host_matches,
+    build_recommendations, normalize_registry_host_pattern, to_diff_markdown, to_markdown,
 };
-use nsh_core::element::Owner;
+#[cfg(not(target_arch = "wasm32"))]
+use diving_model::{is_image_in_use_error, registry_host_matches};
+#[cfg(not(target_arch = "wasm32"))]
 use nsh_core::element::desktop::quit;
+use nsh_core::element::{Owner, app_url, host_call, next_app_url_change, set_app_url_with};
+#[cfg(not(target_arch = "wasm32"))]
 use nsh_core::file_dialog::{OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
+#[cfg(target_arch = "wasm32")]
+use nsh_core::time::unix_ms;
+use nsh_core::url_scheme::HistoryBehavior;
+use serde::Deserialize;
+use serde_json::{from_value, json};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::{mpsc::unbounded_channel, oneshot};
 
+use crate::domain::launch::{
+    LaunchTarget, format_launch_url, parse_launch_target, resolve_mcp_endpoint,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::domain::model::sort_local_images;
 use crate::domain::model::{
     AppRoute, DiffFileTab, FilePreviewContent, FileTreeFilter, FileTreeRow, ImageSourceKind,
     InspectorTab, LayerFilterMode, LayerSortOrder, LocalImageSort, LocalImageSortField,
     RecentImageEntry, SharedRef, TreemapViewMode, default_selected_layer, format_bytes,
     image_source_kind, next_local_image_sort, relocalize_image_diff, remove_recent,
-    sort_local_images, symlink_preview_content, upsert_recent,
+    symlink_preview_content, upsert_recent,
 };
 use crate::domain::service::{
-    AnalyzeMessage, AnalyzeTaskHandle, DiffMessage, DiffRunResult, DivingService,
+    AnalyzeMessage, AnalyzeTaskHandle, DiffMessage, DiffRunResult, DivingService, ServerInfo,
 };
 use crate::domain::treemap::FsNode;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::domain::updater::{
     CURRENT_VERSION, InstallOutcome, UpdateCheck, asset_name, auto_check_disabled_by_env,
     auto_check_due, check_latest_blocking, clear_skipped_version, download_and_verify_blocking,
@@ -43,7 +72,9 @@ use crate::domain::updater::{
     skip_version, skipped_version, sweep_installer_mounts,
 };
 use crate::i18n::{UiLang, format_user_error, t, tf};
-use crate::ui::{animate_layout_fast, ui_confirm_destructive};
+use crate::ui::animate_layout_fast;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::ui::ui_confirm_destructive;
 
 const KEY_LANG: &str = "diving.lang";
 const KEY_APPEARANCE: &str = "diving.appearance";
@@ -56,6 +87,7 @@ const KEY_COMMAND_WRAP: &str = "diving.command_wrap";
 const KEY_COMMAND_RAW: &str = "diving.command_raw";
 const KEY_DOCKERFILE_WRAP: &str = "diving.dockerfile_wrap";
 const KEY_DOCKERFILE_RAW: &str = "diving.dockerfile_raw";
+const KEY_API_TOKEN: &str = "diving.api_token";
 const MAX_RECENT_IMAGES: usize = 12;
 
 /// Metadata identifying the currently inspected file in `FilePreviewSheet`.
@@ -139,6 +171,7 @@ impl RegistryDraftRule {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn to_rule(&self) -> RegistryRule {
         let mut headers = BTreeMap::new();
         for (k, v) in &self.headers {
@@ -201,10 +234,56 @@ pub fn has_pending_update_indicator(phase: &UpdatePhase) -> bool {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum UpdateTaskEvent {
     Progress { received: u64, total: u64 },
     Installing,
     Finished(Result<InstallOutcome, String>),
+}
+
+/// Active sub-pane in narrow (`< 768pt`) mobile Inspector layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MobileInspectorPane {
+    Layers,
+    #[default]
+    Workspace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryMode {
+    Push,
+    Replace,
+    None,
+}
+
+#[derive(Debug, Clone)]
+enum PendingAuthAction {
+    Analyze {
+        image: String,
+        arch: Option<String>,
+    },
+    Diff {
+        base: String,
+        base_arch: Option<String>,
+        target: String,
+        target_arch: Option<String>,
+    },
+    Download {
+        image_ref: String,
+        layer_digest: String,
+        media_type: String,
+        file_path: String,
+    },
+}
+
+#[derive(Deserialize)]
+struct HostCallResult {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    unauthorized: bool,
+    #[serde(default)]
+    message: String,
 }
 
 /// Shared reactive state provided via `provide_context`.
@@ -323,23 +402,39 @@ pub struct AppState {
     pub reg_insecure_http: Signal<bool>,
     pub reg_skip_tls: Signal<bool>,
     pub reg_ca_cert_input: Signal<String>,
+    pub api_token: Signal<Option<String>>,
+    pub api_token_required: Signal<bool>,
+    pub api_token_modal_open: Signal<bool>,
+    pub api_token_rejected: Signal<bool>,
+    pub api_token_input: Signal<String>,
+    pub server_info: Signal<Option<ServerInfo>>,
+    pub mcp_guide_open: Signal<bool>,
+    pub mcp_endpoint: Signal<String>,
+    pub mcp_host: Signal<String>,
+    pub mcp_host_blocked: Signal<bool>,
+    pub mobile_inspector_pane: Signal<MobileInspectorPane>,
     reg_next_header_id: Signal<u64>,
     result_seq: Signal<u64>,
     compare_synced_source: Signal<(String, Option<SharedString>)>,
     root_owner: Owner,
     active_task: Rc<RefCell<Option<AnalyzeTaskHandle>>>,
     active_diff_task: Rc<RefCell<Option<AnalyzeTaskHandle>>>,
+    pending_auth_retry: Rc<RefCell<Option<PendingAuthAction>>>,
+    #[cfg(not(target_arch = "wasm32"))]
     local_confirm_pending: Rc<Cell<bool>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct ResetCellOnDrop(Rc<Cell<bool>>);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for ResetCellOnDrop {
     fn drop(&mut self) {
         self.0.set(false);
     }
 }
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) fn resolve_initial_local_runtime(
     saved: Option<&str>,
     mut is_installed: impl FnMut(LocalRuntime) -> bool,
@@ -395,10 +490,36 @@ impl AppState {
             .and_then(|raw| serde_json::from_str::<Vec<RecentImageEntry>>(&raw).ok())
             .unwrap_or_default();
 
-        let (saved_local_order, saved_local_runtime) = resolve_initial_local_runtime(
-            Storage::get_item(KEY_LOCAL_RUNTIME).as_deref(),
-            LocalRuntime::is_installed,
-        );
+        let caps = service.capabilities();
+        let (saved_local_order, saved_local_runtime) = {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if caps.local_runtimes {
+                    resolve_initial_local_runtime(
+                        Storage::get_item(KEY_LOCAL_RUNTIME).as_deref(),
+                        is_local_runtime_installed,
+                    )
+                } else {
+                    (LocalRuntime::ALL, LocalRuntime::Docker)
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = caps;
+                (LocalRuntime::ALL, LocalRuntime::Docker)
+            }
+        };
+
+        let saved_api_token = if caps.web_api_token {
+            Storage::get_item(KEY_API_TOKEN)
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+        } else {
+            None
+        };
+        if saved_api_token.is_some() {
+            service.set_api_token(saved_api_token.clone());
+        }
 
         let compact_viewport = untracked(|| window().width) < px(1080.0);
         let wide_sidebar_pref = Storage::get_item(KEY_APP_SIDEBAR_OPEN)
@@ -411,10 +532,19 @@ impl AppState {
         };
 
         let config_warning = service.config_warning();
-        let initial_skipped = if auto_check_disabled_by_env() {
-            None
-        } else {
-            skipped_version()
+        let initial_skipped = {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if auto_check_disabled_by_env() {
+                    None
+                } else {
+                    skipped_version()
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                None
+            }
         };
         let saved_command_wrap = Storage::get_item(KEY_COMMAND_WRAP)
             .map(|raw| raw != "false")
@@ -546,12 +676,25 @@ impl AppState {
             reg_insecure_http: signal(false),
             reg_skip_tls: signal(false),
             reg_ca_cert_input: signal(String::new()),
+            api_token: signal(saved_api_token),
+            api_token_required: signal(false),
+            api_token_modal_open: signal(false),
+            api_token_rejected: signal(false),
+            api_token_input: signal(String::new()),
+            server_info: signal(None),
+            mcp_guide_open: signal(false),
+            mcp_endpoint: signal(String::new()),
+            mcp_host: signal(String::new()),
+            mcp_host_blocked: signal(false),
+            mobile_inspector_pane: signal(MobileInspectorPane::Workspace),
             reg_next_header_id: signal(1),
             result_seq: signal(0),
             compare_synced_source: signal((String::new(), None)),
             root_owner: Owner::current(),
             active_task: Rc::new(RefCell::new(None)),
             active_diff_task: Rc::new(RefCell::new(None)),
+            pending_auth_retry: Rc::new(RefCell::new(None)),
+            #[cfg(not(target_arch = "wasm32"))]
             local_confirm_pending: Rc::new(Cell::new(false)),
         };
         state.install_responsive_sync();
@@ -608,6 +751,8 @@ impl AppState {
         ) {
             self.diff_result
                 .set(Some(SharedRef::new(relocalize_image_diff(&diff.0, b, t))));
+        } else if self.diff_result.get_untracked().is_some() && self.service.is_web() {
+            self.recompute_active_diff();
         }
 
         if self.preview_sheet_open.get_untracked()
@@ -753,6 +898,8 @@ impl AppState {
     /// Whether any modal dialog, sheet, or command palette is currently open.
     pub fn any_overlay_open(&self) -> bool {
         self.command_palette_open.get_untracked()
+            || self.api_token_modal_open.get_untracked()
+            || self.mcp_guide_open.get_untracked()
             || self.registry_dialog_open.get_untracked()
             || self.provenance_open.get_untracked()
             || self.compare_dialog_open.get_untracked()
@@ -763,6 +910,8 @@ impl AppState {
     /// Closes all modal dialogs, sheets, and header search overlays.
     pub fn close_all_modals(&self) {
         self.command_palette_open.set(false);
+        self.api_token_modal_open.set(false);
+        self.mcp_guide_open.set(false);
         self.registry_dialog_open.set(false);
         self.provenance_open.set(false);
         self.compare_dialog_open.set(false);
@@ -775,6 +924,14 @@ impl AppState {
     pub fn dismiss_top_overlay_or_search(&self) -> bool {
         if self.command_palette_open.get_untracked() {
             self.command_palette_open.set(false);
+            return true;
+        }
+        if self.api_token_modal_open.get_untracked() {
+            self.api_token_modal_open.set(false);
+            return true;
+        }
+        if self.mcp_guide_open.get_untracked() {
+            self.mcp_guide_open.set(false);
             return true;
         }
         if self.registry_dialog_open.get_untracked() {
@@ -856,11 +1013,18 @@ impl AppState {
     }
 
     pub fn navigate_home(&self) {
+        self.navigate_home_with_history(HistoryMode::Push);
+    }
+
+    fn navigate_home_with_history(&self, history_mode: HistoryMode) {
+        *self.pending_auth_retry.borrow_mut() = None;
+        self.abort_active_task();
         if self.diff_loading.get_untracked() {
             self.cancel_diff();
         }
         self.close_all_modals();
         self.route.set(AppRoute::Landing);
+        self.sync_web_url(&LaunchTarget::Landing, history_mode);
     }
 
     #[cfg(debug_assertions)]
@@ -917,7 +1081,7 @@ impl AppState {
         arch: Option<String>,
         skip_memory_cache: bool,
     ) {
-        self.analyze_internal(image, arch, skip_memory_cache, true);
+        self.analyze_internal(image, arch, skip_memory_cache, true, HistoryMode::Push);
     }
 
     /// Retries the currently loaded stale image directly against the registry without offline fallback.
@@ -931,7 +1095,7 @@ impl AppState {
             .get_untracked()
             .map(|r| r.arch.clone())
             .filter(|a| !a.is_empty());
-        self.analyze_internal(img, arch, true, false);
+        self.analyze_internal(img, arch, true, false, HistoryMode::Replace);
     }
 
     fn analyze_internal(
@@ -940,11 +1104,13 @@ impl AppState {
         arch: Option<String>,
         skip_memory_cache: bool,
         fallback_to_last_known: bool,
+        history_mode: HistoryMode,
     ) {
         let trimmed = image.trim().to_owned();
         if trimmed.is_empty() {
             return;
         }
+        *self.pending_auth_retry.borrow_mut() = None;
         self.abort_active_task();
 
         let next_id = self.request_id.get_untracked().wrapping_add(1);
@@ -956,6 +1122,7 @@ impl AppState {
             .map(str::to_owned)
             .or_else(|| parse_explicit_arch_query(&trimmed))
             .map(SharedString::from);
+        let url_arch = synced_arch.as_ref().map(|a| a.as_str().to_owned());
         self.arch_input.set(synced_arch);
         self.image_input.set(trimmed.clone());
         self.pending_image.set(Some(trimmed.clone()));
@@ -971,34 +1138,31 @@ impl AppState {
         ));
         self.status_notice.set(None);
         self.header_search_open.set(false);
+        self.sync_web_url(
+            &LaunchTarget::Inspect {
+                image: trimmed.clone(),
+                arch: url_arch,
+            },
+            history_mode,
+        );
 
         let lang = self.lang.get_untracked();
-        let (handle, mut rx) = self.service.start_analyze_with_options(
-            trimmed.clone(),
-            arch.clone(),
+        let state = self.clone();
+        let cb_image = trimmed.clone();
+        let cb_arch = arch;
+        let mut total_layers = 0usize;
+        let mut finished_layers = 0usize;
+        let handle = self.service.start_analyze_with_options(
+            self.root_owner,
+            trimmed,
+            cb_arch.clone(),
             lang.to_core_lang(),
             true,
             skip_memory_cache,
             fallback_to_last_known,
-        );
-        *self.active_task.borrow_mut() = Some(handle);
-
-        let timer_state = self.clone();
-        self.schedule_app_timeout(Duration::from_millis(500), move || {
-            if timer_state.request_id.get_untracked() == next_id
-                && timer_state.is_loading.get_untracked()
-            {
-                timer_state.show_preview_card.set(true);
-            }
-        });
-
-        let state = self.clone();
-        self.spawn_app_task(async move {
-            let mut total_layers = 0usize;
-            let mut finished_layers = 0usize;
-            while let Some(msg) = rx.recv().await {
+            move |msg| {
                 if state.request_id.get_untracked() != next_id {
-                    break;
+                    return;
                 }
                 match msg {
                     AnalyzeMessage::Progress(ev) => {
@@ -1009,8 +1173,20 @@ impl AppState {
                         state.show_preview_card.set(true);
                     }
                     AnalyzeMessage::Finished(res) => {
-                        state.finish_analysis(next_id, &trimmed, arch.as_deref(), res);
-                        break;
+                        state.finish_analysis(next_id, &cb_image, cb_arch.as_deref(), res);
+                    }
+                    AnalyzeMessage::Unauthorized(err) => {
+                        state.is_loading.set(false);
+                        state.pending_image.set(None);
+                        state.show_preview_card.set(false);
+                        state.progress_text.set(None);
+                        state.api_token_required.set(true);
+                        state.analyze_error.set(Some(err));
+                        *state.pending_auth_retry.borrow_mut() = Some(PendingAuthAction::Analyze {
+                            image: cb_image.clone(),
+                            arch: cb_arch.clone(),
+                        });
+                        state.open_api_token_modal(true);
                     }
                     AnalyzeMessage::Failed(err) => {
                         state.is_loading.set(false);
@@ -1018,9 +1194,18 @@ impl AppState {
                         state.show_preview_card.set(false);
                         state.progress_text.set(None);
                         state.analyze_error.set(Some(err));
-                        break;
                     }
                 }
+            },
+        );
+        *self.active_task.borrow_mut() = Some(handle);
+
+        let timer_state = self.clone();
+        self.schedule_app_timeout(Duration::from_millis(500), move || {
+            if timer_state.request_id.get_untracked() == next_id
+                && timer_state.is_loading.get_untracked()
+            {
+                timer_state.show_preview_card.set(true);
             }
         });
     }
@@ -1091,7 +1276,7 @@ impl AppState {
             arch: resolved_arch,
             score,
             total_size,
-            analyzed_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
+            analyzed_at: format_current_timestamp(),
             stale: is_stale,
         };
         let mut updated = self.recent_images.get_untracked();
@@ -1127,15 +1312,13 @@ impl AppState {
         self.failed_analyze_image.set(None);
 
         // Precompute the merged final filesystem tree off the UI thread for instant Treemap tab switches.
-        let tree_rx = self.service.build_final_tree_async(res);
         let tree_state = self.clone();
-        self.spawn_app_task(async move {
-            if let Ok(tree) = tree_rx.await
-                && tree_state.result_seq.get_untracked() == next_result_seq
-            {
-                tree_state.final_tree.set(Some(SharedRef(tree)));
-            }
-        });
+        self.service
+            .build_final_tree_async(self.root_owner, res, move |tree| {
+                if tree_state.result_seq.get_untracked() == next_result_seq {
+                    tree_state.final_tree.set(Some(SharedRef(tree)));
+                }
+            });
 
         // Reset per-image inspector state
         self.active_tab.set(InspectorTab::FileTree);
@@ -1270,25 +1453,277 @@ impl AppState {
         self.preview_error.set(None);
         self.preview_sheet_open.set(true);
 
-        let rx = self.service.load_file_preview(
+        let state = self.clone();
+        self.service.load_file_preview(
+            self.root_owner,
             image_ref,
             layer.digest.clone(),
             layer.media_type.clone(),
             row.key.clone(),
+            move |outcome| {
+                if state.preview_request_id.get_untracked() != req_id {
+                    return;
+                }
+                state.preview_loading.set(false);
+                match outcome {
+                    Ok(content) => state.preview_content.set(Some(content)),
+                    Err(err) => {
+                        if err.is_unauthorized() {
+                            state.api_token_required.set(true);
+                        }
+                        state.preview_error.set(Some(err.into_message()));
+                    }
+                }
+            },
         );
+    }
+
+    pub fn set_api_token(&self, token: Option<String>) {
+        let cleaned = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        if let Some(tok) = cleaned.as_deref() {
+            let _ = Storage::set_item(KEY_API_TOKEN, tok);
+        } else {
+            Storage::remove_item(KEY_API_TOKEN);
+        }
+        self.api_token_required.set(false);
+        self.api_token_rejected.set(false);
+        self.service.set_api_token(cleaned.clone());
+        self.api_token.set(cleaned);
+    }
+
+    pub fn open_api_token_modal(&self, rejected: bool) {
+        self.api_token_rejected.set(rejected);
+        self.api_token_input
+            .set(self.api_token.get_untracked().unwrap_or_default());
+        self.api_token_modal_open.set(true);
+    }
+
+    pub fn submit_api_token_modal(&self) {
+        let trimmed = self.api_token_input.get_untracked().trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.set_api_token(Some(trimmed));
+        self.api_token_required.set(true);
+        self.api_token_rejected.set(false);
+        self.api_token_modal_open.set(false);
+        self.refresh_server_info();
+
+        let pending_action = self.pending_auth_retry.borrow_mut().take();
+        if let Some(action) = pending_action {
+            match action {
+                PendingAuthAction::Analyze { image, arch } => {
+                    self.analyze_with_options(image, arch, true);
+                }
+                PendingAuthAction::Diff {
+                    base,
+                    base_arch,
+                    target,
+                    target_arch,
+                } => {
+                    self.start_compare_pair_with_options(
+                        base,
+                        base_arch,
+                        target,
+                        target_arch,
+                        true,
+                    );
+                }
+                PendingAuthAction::Download {
+                    image_ref,
+                    layer_digest,
+                    media_type,
+                    file_path,
+                } => {
+                    self.save_layer_file_for_image(image_ref, layer_digest, media_type, file_path);
+                }
+            }
+        } else if self.service.is_web()
+            && self.result.get_untracked().is_none()
+            && self.diff_result.get_untracked().is_none()
+        {
+            let state = self.clone();
+            self.spawn_app_task(async move {
+                if let Some(url) = app_url().await {
+                    let target = parse_launch_target(&url);
+                    if !matches!(target, LaunchTarget::Landing) {
+                        state.apply_launch_target_with_history(target, HistoryMode::None);
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn clear_api_token_and_close(&self) {
+        *self.pending_auth_retry.borrow_mut() = None;
+        self.set_api_token(None);
+        self.api_token_input.set(String::new());
+        self.api_token_rejected.set(false);
+        self.api_token_modal_open.set(false);
+    }
+
+    pub fn open_mcp_guide(&self) {
+        self.mcp_guide_open.set(true);
+        self.mcp_host_blocked.set(false);
+        let token_required = self
+            .server_info
+            .get_untracked()
+            .is_some_and(|info| info.mcp.token_required);
+        let state = self.clone();
+        self.service
+            .resolve_mcp_endpoint(self.root_owner, move |resolved| {
+                let Some((endpoint, host)) = resolved else {
+                    return;
+                };
+                state.mcp_endpoint.set(endpoint.clone());
+                state.mcp_host.set(host);
+                if !token_required {
+                    let probe_state = state.clone();
+                    state
+                        .service
+                        .probe_mcp_host(state.root_owner, endpoint, move |blocked| {
+                            probe_state.mcp_host_blocked.set(blocked);
+                        });
+                }
+            });
+    }
+
+    pub fn refresh_server_info(&self) {
+        if !self.service.capabilities().web_mcp_guide {
+            return;
+        }
+        let state = self.clone();
+        self.service
+            .fetch_server_info(self.root_owner, move |res| match res {
+                Ok(info) => {
+                    state.api_token_required.set(false);
+                    state.server_info.set(Some(info));
+                }
+                Err(err) if err.is_unauthorized() => {
+                    state.api_token_required.set(true);
+                }
+                Err(_) => {}
+            });
+    }
+
+    pub fn apply_launch_target(&self, target: LaunchTarget) {
+        self.apply_launch_target_with_history(target, HistoryMode::Replace);
+    }
+
+    fn apply_launch_target_with_history(&self, target: LaunchTarget, history_mode: HistoryMode) {
+        match target {
+            LaunchTarget::Landing => {
+                self.navigate_home_with_history(history_mode);
+            }
+            LaunchTarget::Inspect { image, arch } => {
+                self.analyze_internal(image, arch, false, true, history_mode);
+            }
+            LaunchTarget::Diff {
+                base,
+                target,
+                arch,
+                base_layer_mode,
+            } => {
+                self.diff_base_layer_mode.set(base_layer_mode);
+                self.start_compare_pair_internal(
+                    base,
+                    arch.clone(),
+                    target,
+                    arch,
+                    false,
+                    history_mode,
+                );
+            }
+        }
+    }
+
+    pub fn init_web_launch(&self) {
+        if !self.service.is_web() {
+            return;
+        }
+        self.refresh_server_info();
         let state = self.clone();
         self.spawn_app_task(async move {
-            let outcome = match rx.await {
-                Ok(res) => res,
-                Err(_) => Err("error.preview_cancelled".to_owned()),
-            };
-            if state.preview_request_id.get_untracked() != req_id {
-                return;
+            if let Some(url) = app_url().await {
+                if let Some((endpoint, host)) = resolve_mcp_endpoint(&url) {
+                    state.mcp_endpoint.set(endpoint);
+                    state.mcp_host.set(host);
+                }
+                let target = parse_launch_target(&url);
+                if !matches!(target, LaunchTarget::Landing) {
+                    state.apply_launch_target_with_history(target, HistoryMode::Replace);
+                }
             }
-            state.preview_loading.set(false);
-            match outcome {
-                Ok(content) => state.preview_content.set(Some(content)),
-                Err(err) => state.preview_error.set(Some(err)),
+            loop {
+                let change = next_app_url_change().await;
+                state.apply_launch_target_with_history(
+                    parse_launch_target(&change.url),
+                    HistoryMode::None,
+                );
+            }
+        });
+    }
+
+    fn sync_web_url(&self, target: &LaunchTarget, mode: HistoryMode) {
+        if !self.service.capabilities().url_routing {
+            return;
+        }
+        let history = match mode {
+            HistoryMode::Push => HistoryBehavior::Push,
+            HistoryMode::Replace => HistoryBehavior::Replace,
+            HistoryMode::None => return,
+        };
+        let _ = set_app_url_with(format_launch_url(target), history);
+    }
+
+    fn sync_diff_url(&self, mode: HistoryMode) {
+        let base = self.diff_base_ref.get_untracked();
+        let target = self.diff_target_ref.get_untracked();
+        if base.is_empty() || target.is_empty() {
+            return;
+        }
+        let arch = self
+            .diff_base_arch
+            .get_untracked()
+            .or_else(|| self.diff_target_arch.get_untracked())
+            .map(|a| a.as_str().trim().to_owned())
+            .filter(|a| !a.is_empty());
+        self.sync_web_url(
+            &LaunchTarget::Diff {
+                base,
+                target,
+                arch,
+                base_layer_mode: self.diff_base_layer_mode.get_untracked(),
+            },
+            mode,
+        );
+    }
+
+    fn trigger_web_text_download(
+        &self,
+        filename: &'static str,
+        mime: &'static str,
+        content: String,
+    ) {
+        let lang = self.lang.get_untracked();
+        let state = self.clone();
+        self.spawn_app_task(async move {
+            let res = host_call(
+                "downloadText",
+                json!({
+                    "filename": filename,
+                    "mime": mime,
+                    "content": content,
+                }),
+            )
+            .await;
+            match res {
+                Ok(_) => {
+                    state.show_status_notice(tf(lang, "notice.download_started", &[filename]));
+                }
+                Err(err) => {
+                    state.show_status_notice(err.to_string());
+                }
             }
         });
     }
@@ -1317,38 +1752,111 @@ impl AppState {
         media_type: String,
         file_path: String,
     ) {
-        let default_name = Path::new(&file_path)
-            .file_name()
-            .and_then(|s| s.to_str())
+        let default_name = file_path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
             .unwrap_or("file.bin")
             .to_owned();
-        let lang = self.lang.get_untracked();
-        let title = t(lang, "common.save_as").to_owned();
-        let state = self.clone();
-        self.spawn_app_task(async move {
-            let picked =
-                pick_save_path(SaveDialog::new().file_name(default_name).title(title)).await;
-            let Ok(Some(dest)) = picked else {
-                return;
-            };
-            let rx = state.service.export_layer_file(
-                image_ref,
-                layer_digest,
-                media_type,
-                file_path,
-                dest.clone(),
-            );
-            match rx.await {
-                Ok(Ok(_bytes)) => {
-                    let msg = tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
-                    state.show_status_notice(msg);
-                }
-                Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
-                Err(_) => {}
+        if self.service.capabilities().native_save_dialog {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let lang = self.lang.get_untracked();
+                let title = t(lang, "common.save_as").to_owned();
+                let state = self.clone();
+                self.spawn_app_task(async move {
+                    let picked =
+                        pick_save_path(SaveDialog::new().file_name(default_name).title(title))
+                            .await;
+                    let Ok(Some(dest)) = picked else {
+                        return;
+                    };
+                    let rx = state.service.export_layer_file(
+                        image_ref,
+                        layer_digest,
+                        media_type,
+                        file_path,
+                        dest.clone(),
+                    );
+                    match rx.await {
+                        Ok(Ok(_bytes)) => {
+                            let msg =
+                                tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
+                            state.show_status_notice(msg);
+                        }
+                        Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
+                        Err(_) => {}
+                    }
+                });
             }
-        });
+            return;
+        }
+
+        let lang = self.lang.get_untracked();
+        let token = self.service.api_token();
+        let auth_required = self.api_token_required.get_untracked();
+        let state = self.clone();
+        self.service.resolve_file_download_url(
+            self.root_owner,
+            image_ref.clone(),
+            layer_digest.clone(),
+            media_type.clone(),
+            file_path.clone(),
+            move |res| {
+                let url = match res {
+                    Ok(url) => url,
+                    Err(err) => {
+                        state.show_status_notice(format_user_error(lang, err.message()));
+                        return;
+                    }
+                };
+                let cb_state = state.clone();
+                state.spawn_app_task(async move {
+                    let outcome = host_call(
+                        "downloadUrl",
+                        json!({
+                            "url": url,
+                            "filename": default_name,
+                            "token": token,
+                            "authRequired": auth_required,
+                        }),
+                    )
+                    .await;
+                    match outcome {
+                        Ok(value) => {
+                            if let Ok(parsed) = from_value::<HostCallResult>(value)
+                                && !parsed.ok
+                            {
+                                if parsed.unauthorized {
+                                    cb_state.api_token_required.set(true);
+                                    *cb_state.pending_auth_retry.borrow_mut() =
+                                        Some(PendingAuthAction::Download {
+                                            image_ref,
+                                            layer_digest,
+                                            media_type,
+                                            file_path,
+                                        });
+                                    cb_state.open_api_token_modal(true);
+                                } else if !parsed.message.is_empty() {
+                                    cb_state.show_status_notice(parsed.message);
+                                }
+                            } else {
+                                cb_state.show_status_notice(tf(
+                                    lang,
+                                    "notice.download_started",
+                                    &[&default_name],
+                                ));
+                            }
+                        }
+                        Err(err) => cb_state.show_status_notice(err.to_string()),
+                    }
+                });
+            },
+        );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_local_file_dialog(&self) {
         let lang = self.lang.get_untracked();
         let title = t(lang, "menu.open_local_file").to_owned();
@@ -1365,7 +1873,11 @@ impl AppState {
         });
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_local_file_dialog(&self) {}
+
     /// Opens a folder picker dialog so Windows and Linux users can select OCI layout directories.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_local_folder(&self) {
         let lang = self.lang.get_untracked();
         let title = t(lang, "action.open_folder").to_owned();
@@ -1382,31 +1894,47 @@ impl AppState {
         });
     }
 
+    /// Opens a folder picker dialog on desktop targets (no-op on Web).
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_local_folder(&self) {}
+
     pub fn export_markdown_report(&self) {
         let Some(res) = self.result.get_untracked() else {
             return;
         };
         let lang = self.lang.get_untracked();
-        let title = t(lang, "menu.export_markdown").to_owned();
-        let state = self.clone();
-        self.spawn_app_task(async move {
-            let picked =
-                pick_save_path(SaveDialog::new().file_name("diving-report.md").title(title)).await;
-            if let Ok(Some(dest)) = picked {
-                let rx =
-                    state
-                        .service
-                        .export_markdown_report(res, lang.to_core_lang(), dest.clone());
-                match rx.await {
-                    Ok(Ok(())) => {
-                        let msg = tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
-                        state.show_status_notice(msg);
+        if self.service.capabilities().native_save_dialog {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let title = t(lang, "menu.export_markdown").to_owned();
+                let state = self.clone();
+                self.spawn_app_task(async move {
+                    let picked = pick_save_path(
+                        SaveDialog::new().file_name("diving-report.md").title(title),
+                    )
+                    .await;
+                    if let Ok(Some(dest)) = picked {
+                        let rx = state.service.export_markdown_report(
+                            res,
+                            lang.to_core_lang(),
+                            dest.clone(),
+                        );
+                        match rx.await {
+                            Ok(Ok(())) => {
+                                let msg =
+                                    tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
+                                state.show_status_notice(msg);
+                            }
+                            Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
+                            Err(_) => {}
+                        }
                     }
-                    Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
-                    Err(_) => {}
-                }
+                });
             }
-        });
+            return;
+        }
+        let md = to_markdown(res.as_ref(), true, lang.to_core_lang());
+        self.trigger_web_text_download("diving-report.md", "text/markdown;charset=utf-8", md);
     }
 
     pub fn export_json_report(&self) {
@@ -1414,50 +1942,76 @@ impl AppState {
             return;
         };
         let lang = self.lang.get_untracked();
-        let title = t(lang, "menu.export_json").to_owned();
-        let state = self.clone();
-        self.spawn_app_task(async move {
-            let picked = pick_save_path(
-                SaveDialog::new()
-                    .file_name("diving-report.json")
-                    .title(title),
-            )
-            .await;
-            if let Ok(Some(dest)) = picked {
-                let rx = state.service.export_json_report(res, dest.clone());
-                match rx.await {
-                    Ok(Ok(())) => {
-                        let msg = tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
-                        state.show_status_notice(msg);
+        if self.service.capabilities().native_save_dialog {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let title = t(lang, "menu.export_json").to_owned();
+                let state = self.clone();
+                self.spawn_app_task(async move {
+                    let picked = pick_save_path(
+                        SaveDialog::new()
+                            .file_name("diving-report.json")
+                            .title(title),
+                    )
+                    .await;
+                    if let Ok(Some(dest)) = picked {
+                        let rx = state.service.export_json_report(res, dest.clone());
+                        match rx.await {
+                            Ok(Ok(())) => {
+                                let msg =
+                                    tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
+                                state.show_status_notice(msg);
+                            }
+                            Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
+                            Err(_) => {}
+                        }
                     }
-                    Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
-                    Err(_) => {}
-                }
+                });
             }
-        });
+            return;
+        }
+        let summary = res.summary();
+        match serde_json::to_string_pretty(&res.report(&summary)) {
+            Ok(json_body) => self.trigger_web_text_download(
+                "diving-report.json",
+                "application/json;charset=utf-8",
+                json_body,
+            ),
+            Err(err) => self.show_status_notice(format_user_error(lang, &err.to_string())),
+        }
     }
 
     pub fn export_dockerfile(&self, body: String) {
-        let lang = self.lang.get_untracked();
-        let title = t(lang, "dockerfile.export").to_owned();
-        let state = self.clone();
-        self.spawn_app_task(async move {
-            let picked =
-                pick_save_path(SaveDialog::new().file_name("Dockerfile").title(title)).await;
-            if let Ok(Some(dest)) = picked {
-                let rx = state.service.write_text_file(dest.clone(), body);
-                match rx.await {
-                    Ok(Ok(())) => {
-                        let msg = tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
-                        state.show_status_notice(msg);
+        if self.service.capabilities().native_save_dialog {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let lang = self.lang.get_untracked();
+                let title = t(lang, "dockerfile.export").to_owned();
+                let state = self.clone();
+                self.spawn_app_task(async move {
+                    let picked =
+                        pick_save_path(SaveDialog::new().file_name("Dockerfile").title(title))
+                            .await;
+                    if let Ok(Some(dest)) = picked {
+                        let rx = state.service.write_text_file(dest.clone(), body);
+                        match rx.await {
+                            Ok(Ok(())) => {
+                                let msg =
+                                    tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
+                                state.show_status_notice(msg);
+                            }
+                            Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
+                            Err(_) => {}
+                        }
                     }
-                    Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
-                    Err(_) => {}
-                }
+                });
             }
-        });
+            return;
+        }
+        self.trigger_web_text_download("Dockerfile", "text/plain;charset=utf-8", body);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn clear_cache(&self) {
         let lang = self.lang.get_untracked();
         let rx = self.service.cleanup_caches();
@@ -1475,6 +2029,9 @@ impl AppState {
             }
         });
     }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn clear_cache(&self) {}
 
     pub fn focus_search_input(&self) {
         if self.any_overlay_open() {
@@ -1536,7 +2093,7 @@ impl AppState {
                 let base = self.diff_base_ref.get_untracked();
                 let target = self.diff_target_ref.get_untracked();
                 if !base.is_empty() && !target.is_empty() {
-                    self.start_compare_pair_with_options(
+                    self.start_compare_pair_internal(
                         base,
                         self.diff_base_arch
                             .get_untracked()
@@ -1546,6 +2103,7 @@ impl AppState {
                             .get_untracked()
                             .map(|s| s.as_str().to_owned()),
                         true,
+                        HistoryMode::Replace,
                     );
                 }
             }
@@ -1569,7 +2127,7 @@ impl AppState {
                         .get_untracked()
                         .map(|s| s.as_str().trim().to_owned())
                         .filter(|s| !s.is_empty());
-                    self.analyze_with_options(img, arch, true);
+                    self.analyze_internal(img, arch, true, true, HistoryMode::Replace);
                 }
             }
             #[cfg(debug_assertions)]
@@ -1647,11 +2205,31 @@ impl AppState {
         target_arch: Option<String>,
         skip_memory_cache: bool,
     ) {
+        self.start_compare_pair_internal(
+            base,
+            base_arch,
+            target,
+            target_arch,
+            skip_memory_cache,
+            HistoryMode::Push,
+        );
+    }
+
+    fn start_compare_pair_internal(
+        &self,
+        base: String,
+        base_arch: Option<String>,
+        target: String,
+        target_arch: Option<String>,
+        skip_memory_cache: bool,
+        history_mode: HistoryMode,
+    ) {
         let base = base.trim().to_owned();
         let target = target.trim().to_owned();
         if base.is_empty() || target.is_empty() {
             return;
         }
+        *self.pending_auth_retry.borrow_mut() = None;
         if let Some(handle) = self.active_diff_task.borrow_mut().take() {
             handle.abort();
         }
@@ -1688,11 +2266,18 @@ impl AppState {
         self.compare_dialog_open.set(false);
         self.preview_sheet_open.set(false);
         self.route.set(AppRoute::Diff);
+        self.sync_diff_url(history_mode);
 
         let lang = self.lang.get_untracked().to_core_lang();
         let diff_opts =
             DiffOptions::default().base_layer_mode(self.diff_base_layer_mode.get_untracked());
-        let (handle, mut rx) = self.service.start_diff(
+        let cb_base = base.clone();
+        let cb_target = target.clone();
+        let cb_base_arch = base_arch.clone();
+        let cb_target_arch = target_arch.clone();
+        let state = self.clone();
+        let handle = self.service.start_diff(
+            self.root_owner,
             base,
             base_arch,
             target,
@@ -1700,14 +2285,9 @@ impl AppState {
             diff_opts,
             lang,
             skip_memory_cache,
-        );
-        *self.active_diff_task.borrow_mut() = Some(handle);
-
-        let state = self.clone();
-        self.spawn_app_task(async move {
-            while let Some(msg) = rx.recv().await {
+            move |msg| {
                 if state.diff_request_id.get_untracked() != req_id {
-                    break;
+                    return;
                 }
                 match msg {
                     DiffMessage::BaseProgress(ev) => {
@@ -1728,8 +2308,8 @@ impl AppState {
                         state.diff_target_progress.set(None);
                         match outcome {
                             DiffRunResult::Ready { diff, base, target } => {
-                                state.diff_base_result.set(Some(base));
-                                state.diff_target_result.set(Some(target));
+                                state.diff_base_result.set(base);
+                                state.diff_target_result.set(target);
                                 state.diff_result.set(Some(SharedRef(diff)));
                                 state.diff_error.set(None);
                             }
@@ -1751,12 +2331,27 @@ impl AppState {
                                     target: Some(target),
                                 }));
                             }
+                            DiffRunResult::Unauthorized(err) => {
+                                state.api_token_required.set(true);
+                                state.diff_error.set(Some(DiffErrorState {
+                                    base: Some(err),
+                                    target: None,
+                                }));
+                                *state.pending_auth_retry.borrow_mut() =
+                                    Some(PendingAuthAction::Diff {
+                                        base: cb_base.clone(),
+                                        base_arch: cb_base_arch.clone(),
+                                        target: cb_target.clone(),
+                                        target_arch: cb_target_arch.clone(),
+                                    });
+                                state.open_api_token_modal(true);
+                            }
                         }
-                        break;
                     }
                 }
-            }
-        });
+            },
+        );
+        *self.active_diff_task.borrow_mut() = Some(handle);
     }
 
     pub fn set_diff_base_layer_mode(&self, next: BaseLayerMode) {
@@ -1765,16 +2360,21 @@ impl AppState {
         }
         self.diff_base_layer_mode.set(next);
         self.diff_unexpected_only.set(false);
+        self.sync_diff_url(HistoryMode::Replace);
         self.recompute_active_diff();
     }
 
     fn recompute_active_diff(&self) {
-        let Some(base_res) = self.diff_base_result.get_untracked() else {
+        let base_res = self.diff_base_result.get_untracked();
+        let target_res = self.diff_target_result.get_untracked();
+        if (base_res.is_none() || target_res.is_none()) && !self.service.is_web() {
             return;
-        };
-        let Some(target_res) = self.diff_target_result.get_untracked() else {
+        }
+        let base_ref = self.diff_base_ref.get_untracked();
+        let target_ref = self.diff_target_ref.get_untracked();
+        if base_ref.is_empty() || target_ref.is_empty() {
             return;
-        };
+        }
         if let Some(handle) = self.active_diff_task.borrow_mut().take() {
             handle.abort();
         }
@@ -1782,8 +2382,6 @@ impl AppState {
         self.diff_request_id.set(req_id);
         self.diff_recomputing.set(true);
 
-        let base_ref = self.diff_base_ref.get_untracked();
-        let target_ref = self.diff_target_ref.get_untracked();
         let base_arch = self
             .diff_base_arch
             .get_untracked()
@@ -1794,8 +2392,11 @@ impl AppState {
             .map(|s| s.as_str().to_owned());
         let diff_opts =
             DiffOptions::default().base_layer_mode(self.diff_base_layer_mode.get_untracked());
+        let lang = self.lang.get_untracked().to_core_lang();
 
-        let (handle, rx) = self.service.recompute_diff(
+        let state = self.clone();
+        let handle = self.service.recompute_diff(
+            self.root_owner,
             base_ref,
             base_arch,
             target_ref,
@@ -1803,21 +2404,35 @@ impl AppState {
             base_res,
             target_res,
             diff_opts,
+            lang,
+            move |outcome| {
+                if state.diff_request_id.get_untracked() != req_id {
+                    return;
+                }
+                state.diff_recomputing.set(false);
+                match outcome {
+                    Ok(diff) => {
+                        state.diff_result.set(Some(SharedRef(diff)));
+                        state.diff_error.set(None);
+                    }
+                    Err(err) => {
+                        if err.is_unauthorized() {
+                            state.api_token_required.set(true);
+                        }
+                        if state.diff_result.get_untracked().is_none() {
+                            state.diff_error.set(Some(DiffErrorState {
+                                base: Some(err.into_message()),
+                                target: None,
+                            }));
+                        } else {
+                            let cur_lang = state.lang.get_untracked();
+                            state.show_status_notice(format_user_error(cur_lang, err.message()));
+                        }
+                    }
+                }
+            },
         );
         *self.active_diff_task.borrow_mut() = Some(handle);
-
-        let state = self.clone();
-        self.spawn_app_task(async move {
-            let outcome = rx.await;
-            if state.diff_request_id.get_untracked() != req_id {
-                return;
-            }
-            state.diff_recomputing.set(false);
-            if let Ok(Ok(diff)) = outcome {
-                state.diff_result.set(Some(SharedRef(diff)));
-                state.diff_error.set(None);
-            }
-        });
     }
 
     pub fn swap_diff(&self) {
@@ -1840,6 +2455,7 @@ impl AppState {
             self.diff_base_result.set(Some(prev_target));
             self.diff_target_result.set(Some(prev_base));
             self.diff_error.set(None);
+            self.sync_diff_url(HistoryMode::Push);
             self.recompute_active_diff();
         } else if !base_ref.is_empty() && !target_ref.is_empty() {
             self.start_compare_pair(
@@ -1880,6 +2496,12 @@ impl AppState {
             self.arch_input.set(synced_arch);
             let summary = SharedRef::new(res.summary());
             self.activate_result(&image_ref, summary, res);
+        } else if !image_ref.is_empty() && self.service.is_web() {
+            let arch = explicit_arch
+                .as_ref()
+                .map(|a| a.as_str().trim().to_owned())
+                .filter(|a| !a.is_empty());
+            self.analyze(image_ref, arch);
         }
     }
 
@@ -1888,32 +2510,46 @@ impl AppState {
             return;
         };
         let lang = self.lang.get_untracked();
-        let title = t(lang, "diff.export_md").to_owned();
-        let state = self.clone();
-        self.spawn_app_task(async move {
-            let picked =
-                pick_save_path(SaveDialog::new().file_name("diving-diff.md").title(title)).await;
-            if let Ok(Some(dest)) = picked {
-                let rx =
-                    state
-                        .service
-                        .export_diff_markdown(diff.0, lang.to_core_lang(), dest.clone());
-                match rx.await {
-                    Ok(Ok(())) => {
-                        let msg = tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
-                        state.show_status_notice(msg);
+        if self.service.capabilities().native_save_dialog {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let title = t(lang, "diff.export_md").to_owned();
+                let state = self.clone();
+                self.spawn_app_task(async move {
+                    let picked =
+                        pick_save_path(SaveDialog::new().file_name("diving-diff.md").title(title))
+                            .await;
+                    if let Ok(Some(dest)) = picked {
+                        let rx = state.service.export_diff_markdown(
+                            diff.0,
+                            lang.to_core_lang(),
+                            dest.clone(),
+                        );
+                        match rx.await {
+                            Ok(Ok(())) => {
+                                let msg =
+                                    tf(lang, "notice.exported_to", &[&dest.display().to_string()]);
+                                state.show_status_notice(msg);
+                            }
+                            Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
+                            Err(_) => {}
+                        }
                     }
-                    Ok(Err(err)) => state.show_status_notice(format_user_error(lang, &err)),
-                    Err(_) => {}
-                }
+                });
             }
-        });
+            return;
+        }
+        let md = to_diff_markdown(&diff, lang.to_core_lang(), None);
+        self.trigger_web_text_download("diving-diff.md", "text/markdown;charset=utf-8", md);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_local_picker(&self) {
-        let fresh_order = LocalRuntime::ordered_by_installed();
+        let fresh_order = ordered_local_runtimes();
         self.local_runtime_order.set(fresh_order);
-        if !self.local_runtime.get_untracked().is_installed() && fresh_order[0].is_installed() {
+        if !is_local_runtime_installed(self.local_runtime.get_untracked())
+            && is_local_runtime_installed(fresh_order[0])
+        {
             self.local_runtime.set(fresh_order[0]);
         }
         self.local_picker_open.set(true);
@@ -1922,6 +2558,9 @@ impl AppState {
         self.local_action_error.set(None);
         self.refresh_local_images();
     }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_local_picker(&self) {}
 
     pub fn set_local_runtime(&self, runtime: LocalRuntime) {
         if self.local_runtime.get_untracked() != runtime {
@@ -1933,6 +2572,7 @@ impl AppState {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn refresh_local_images(&self) {
         let req_id = self.local_request_id.get_untracked().wrapping_add(1);
         self.local_request_id.set(req_id);
@@ -1969,6 +2609,9 @@ impl AppState {
         });
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn refresh_local_images(&self) {}
+
     pub fn dismiss_local_action_error(&self) {
         if self.local_action_error.get_untracked().is_some() {
             animate_layout_fast();
@@ -1993,6 +2636,7 @@ impl AppState {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn apply_deleted_local_image(&self, deleted_ref: &str, runtime: LocalRuntime) {
         if self.local_runtime.get_untracked() != runtime {
             return;
@@ -2048,6 +2692,7 @@ impl AppState {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn request_delete_local_image(&self, image: LocalContainerImage) {
         if self.local_confirm_pending.get() || self.local_deleting_ref.get_untracked().is_some() {
             return;
@@ -2144,6 +2789,9 @@ impl AppState {
         });
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn request_delete_local_image(&self, _image: LocalContainerImage) {}
+
     pub fn analyze_selected_local_image(&self) {
         let Some(selected) = self.local_selected_ref.get_untracked() else {
             return;
@@ -2162,6 +2810,7 @@ impl AppState {
         self.open_registry_settings_inner(Some(host), retry);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn open_registry_settings_inner(&self, prefill_host: Option<&str>, retry: RegistryRetryTarget) {
         let (base_rules, user_rules) = match self.service.load_registry_sources() {
             Ok(pair) => pair,
@@ -2216,6 +2865,14 @@ impl AppState {
         self.registry_selected_index.set(selected_idx);
         self.load_registry_editor(selected_idx);
         self.registry_dialog_open.set(true);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn open_registry_settings_inner(
+        &self,
+        _prefill_host: Option<&str>,
+        _retry: RegistryRetryTarget,
+    ) {
     }
 
     fn alloc_header_draft(&self, key: String, value: String) -> RegistryHeaderDraft {
@@ -2374,6 +3031,7 @@ impl AppState {
     }
 
     /// Opens an OS file dialog to pick a custom PEM CA certificate file for the active rule.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn browse_registry_ca_cert(&self) {
         let lang = self.lang.get_untracked();
         let title = t(lang, "registry.ca_cert_dialog").to_owned();
@@ -2391,7 +3049,11 @@ impl AppState {
         });
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn browse_registry_ca_cert(&self) {}
+
     /// Validates drafts, writes `registries.yml`, hot-reloads `Analyzer`, and optionally retries.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_registry_settings(&self) {
         self.sync_active_registry_draft();
         let lang = self.lang.get_untracked();
@@ -2437,7 +3099,11 @@ impl AppState {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn save_registry_settings(&self) {}
+
     /// Runs startup DMG mount cleanup and silent 48-hour background update check (no-op in tests).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn startup_update_tasks(&self) {
         if auto_check_disabled_by_env() {
             return;
@@ -2478,7 +3144,11 @@ impl AppState {
         });
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn startup_update_tasks(&self) {}
+
     /// Triggers an immediate manual check against GitHub Releases and surfaces a status toast.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn check_for_updates(&self) {
         if matches!(
             self.update_phase.get_untracked(),
@@ -2537,7 +3207,11 @@ impl AppState {
         });
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn check_for_updates(&self) {}
+
     /// Downloads, verifies SHA-256, installs in place, and relaunches when ready.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn start_update(&self) {
         let version = match self.update_phase.get_untracked() {
             UpdatePhase::Available { version, .. }
@@ -2644,7 +3318,11 @@ impl AppState {
         });
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn start_update(&self) {}
+
     /// Marks the currently offered update version as skipped so background checks stay quiet.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn skip_available_update(&self) {
         let version = match self.update_phase.get_untracked() {
             UpdatePhase::Available { version, .. }
@@ -2663,7 +3341,11 @@ impl AppState {
         self.show_status_notice_with_kind(tf(lang, "update.skipped_notice", &[&version]), false);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn skip_available_update(&self) {}
+
     /// Clears any skipped version marker and re-checks for updates immediately.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn resume_skipped_update(&self) {
         if !auto_check_disabled_by_env() {
             clear_skipped_version();
@@ -2672,13 +3354,20 @@ impl AppState {
         self.check_for_updates();
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn resume_skipped_update(&self) {}
+
     /// Triggers relaunch if an update is already staged and awaiting restart.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn relaunch_after_update(&self) {
         if let UpdatePhase::ReadyToRestart { target, .. } = self.update_phase.get_untracked() {
             relaunch(Some(&target));
             quit();
         }
     }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn relaunch_after_update(&self) {}
 
     /// Returns the concise localized label for the primary updater command across menus/palette.
     pub fn update_menu_label(&self, lang: UiLang) -> String {
@@ -2776,6 +3465,7 @@ fn percent_decode_file_uri(uri: &str) -> String {
     format!("file://{normalized}")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn local_runtime_label(runtime: LocalRuntime, lang: UiLang) -> &'static str {
     match runtime {
         LocalRuntime::Docker => t(lang, "local.docker"),
@@ -2840,6 +3530,18 @@ fn find_tree_item_link(items: &[FileTreeItem], path: &str) -> Option<String> {
 fn short_digest(digest: &str) -> &str {
     let trimmed = digest.strip_prefix("sha256:").unwrap_or(digest);
     trimmed.get(..12).unwrap_or(trimmed)
+}
+
+fn format_current_timestamp() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Local::now().format("%Y-%m-%d %H:%M").to_string()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        DateTime::from_timestamp_millis(unix_ms() as i64)
+            .map_or_else(String::new, |dt| dt.format("%Y-%m-%d %H:%M").to_string())
+    }
 }
 
 #[cfg(test)]

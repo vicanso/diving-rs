@@ -4,6 +4,7 @@
 //! secret scanning is intentionally out of scope.
 
 use crate::error::{Error, Result};
+use diving_model::heuristics::has_path_frag;
 use glob::{MatchOptions, Pattern};
 
 const GLOB_OPTS: MatchOptions = MatchOptions {
@@ -128,90 +129,6 @@ impl SensitivePatterns {
             self.check(path).map(str::to_string)
         }
     }
-}
-
-/// True when `frag` appears in `path` at the start or immediately after a
-/// `/` — i.e. `frag` behaves like a path-segment prefix. Equivalent to
-/// `path.starts_with(frag) || path.contains(&format!("/{frag}"))` without
-/// the per-call allocation: these checks run for every file of every layer,
-/// so building a fresh `String` per fragment per file adds up to millions
-/// of heap allocations on large images.
-pub(crate) fn has_path_frag(path: &str, frag: &str) -> bool {
-    let bytes = path.as_bytes();
-    let mut start = 0;
-    while let Some(pos) = path[start..].find(frag) {
-        let abs = start + pos;
-        if abs == 0 || bytes[abs - 1] == b'/' {
-            return true;
-        }
-        start = abs + 1;
-    }
-    false
-}
-
-/// Package-manager cache smaller than this is not worth a finding: a lone
-/// empty `var/cache/apt/archives/lock` would otherwise produce a
-/// "0 B of package-manager cache" recommendation and a risk tag.
-pub const MIN_PKG_CACHE_BYTES: u64 = 1024 * 1024;
-
-/// Package-manager cache paths that should not ship in production images.
-/// The one definition behind both the risk tag (per layer, during the scan)
-/// and the recommendation (on the final filesystem), so they always agree.
-pub(crate) fn is_pkg_cache(path: &str) -> bool {
-    if path.starts_with("var/cache/apt/")
-        || path.starts_with("var/lib/apt/lists/")
-        || path.starts_with("var/cache/apk/")
-        || path.starts_with("var/cache/yum/")
-        || path.starts_with("var/cache/dnf/")
-        || path.starts_with("var/cache/pacman/")
-        || path.starts_with("var/cache/zypp/")
-    {
-        return true;
-    }
-    const LANG_CACHE_FRAGS: &[&str] = &[
-        ".cache/pip/",
-        ".cache/uv/",
-        ".cache/pypoetry/cache/",
-        ".cache/pypoetry/artifacts/",
-        ".npm/_cacache/",
-        ".cache/yarn/",
-        ".yarn/cache/",
-        ".cache/go-build/",
-        "go/pkg/mod/cache/",
-        ".cargo/registry/",
-        ".cargo/git/db/",
-        ".composer/cache/",
-        ".gem/cache/",
-    ];
-    if LANG_CACHE_FRAGS.iter().any(|f| has_path_frag(path, f)) {
-        return true;
-    }
-    path.starts_with("usr/local/bundle/cache/")
-        || path.starts_with("usr/local/cargo/registry/")
-        || path.starts_with("opt/conda/pkgs/")
-}
-
-/// Development / build artifacts that are usually dead weight in runtime images.
-pub(crate) fn is_dev_artifact(path: &str) -> bool {
-    const FRAGS: &[&str] = &[
-        "node_modules/.cache/",
-        ".git/",
-        "target/debug/",
-        "__pycache__/",
-        ".gradle/",
-        ".m2/",
-        ".pytest_cache/",
-        ".mypy_cache/",
-        ".ruff_cache/",
-        ".tox/",
-        ".next/cache/",
-        ".nuxt/cache/",
-        ".angular/cache/",
-        ".parcel-cache/",
-        ".ipynb_checkpoints/",
-        ".eslintcache",
-    ];
-    FRAGS.iter().any(|f| has_path_frag(path, f))
 }
 
 fn is_public_ca_store(pl: &str, fl: &str) -> bool {
@@ -602,70 +519,5 @@ mod tests {
             scan_content_secrets("app/bin", b"\x7fELF\0\0AKIAIOSFODNN7EXAMPLE"),
             None
         );
-    }
-
-    #[test]
-    fn pkg_cache_covers_os_and_language_ecosystems() {
-        assert!(is_pkg_cache("var/cache/apt/archives/foo.deb"));
-        assert!(is_pkg_cache("var/lib/apt/lists/foo"));
-        assert!(is_pkg_cache("var/cache/apk/index"));
-        assert!(is_pkg_cache("var/cache/dnf/x"));
-        assert!(is_pkg_cache("var/cache/zypp/packages/foo"));
-        assert!(is_pkg_cache("root/.cache/pip/wheels/abc.whl"));
-        assert!(is_pkg_cache("home/app/.cache/pip/http/00/aa"));
-        assert!(is_pkg_cache("root/.npm/_cacache/index-v5/00/foo"));
-        assert!(is_pkg_cache("root/.cache/yarn/v6/npm-foo"));
-        assert!(is_pkg_cache("usr/local/share/.cache/yarn/v6/x"));
-        assert!(is_pkg_cache("app/.yarn/cache/foo.zip"));
-        assert!(is_pkg_cache("root/.cache/go-build/00/aa"));
-        assert!(is_pkg_cache("go/pkg/mod/cache/download/sumdb/x"));
-        assert!(is_pkg_cache("root/.cargo/registry/cache/index/foo.crate"));
-        assert!(is_pkg_cache("usr/local/cargo/registry/cache/foo"));
-        assert!(is_pkg_cache("root/.composer/cache/files/x"));
-        assert!(is_pkg_cache("usr/local/bundle/cache/foo.gem"));
-        assert!(is_pkg_cache("opt/conda/pkgs/numpy-1.26.0/x"));
-        assert!(is_pkg_cache("root/.cache/uv/archive-v0/abc/x.py"));
-        assert!(is_pkg_cache("root/.cache/pypoetry/cache/repositories/x"));
-        assert!(!is_pkg_cache("usr/bin/python3"));
-        assert!(!is_pkg_cache("app/main.py"));
-        assert!(!is_pkg_cache("usr/lib/x86_64-linux-gnu/libc.so.6"));
-        assert!(!is_pkg_cache("app/my.cache/pipx/foo"));
-        assert!(!is_pkg_cache(
-            "root/.cache/pypoetry/virtualenvs/app-py3.12/x"
-        ));
-        assert!(!is_pkg_cache("usr/bin/apt"));
-    }
-
-    #[test]
-    fn dev_artifact_covers_framework_caches() {
-        assert!(is_dev_artifact("app/.git/HEAD"));
-        assert!(is_dev_artifact("srv/__pycache__/foo.cpython-311.pyc"));
-        assert!(is_dev_artifact("usr/src/app/node_modules/.cache/babel/foo"));
-        assert!(is_dev_artifact("app/.pytest_cache/v/cache/lastfailed"));
-        assert!(is_dev_artifact("app/.mypy_cache/3.11/foo.json"));
-        assert!(is_dev_artifact("app/.ruff_cache/0.1.0/foo"));
-        assert!(is_dev_artifact("app/.tox/py311/lib/x"));
-        assert!(is_dev_artifact("web/.next/cache/webpack/foo.pack"));
-        assert!(is_dev_artifact("web/.nuxt/cache/foo"));
-        assert!(is_dev_artifact("web/.angular/cache/16.0.0/foo"));
-        assert!(is_dev_artifact("web/.parcel-cache/foo"));
-        assert!(is_dev_artifact("nb/.ipynb_checkpoints/foo.ipynb"));
-        assert!(is_dev_artifact(".eslintcache"));
-        assert!(!is_dev_artifact("web/.next/server/pages/index.js"));
-        assert!(!is_dev_artifact("usr/lib/foo.so"));
-    }
-
-    #[test]
-    fn path_frag_matches_only_at_segment_boundaries() {
-        assert!(has_path_frag(".cache/pip/x", ".cache/pip/"));
-        assert!(has_path_frag("home/app/.cache/pip/x", ".cache/pip/"));
-        assert!(!has_path_frag("app/my.cache/pip/x", ".cache/pip/"));
-        assert!(has_path_frag("etc/ssl/certs/ca.crt", "etc/ssl/certs/"));
-        assert!(has_path_frag(
-            "usr/local/etc/ssl/certs/ca.crt",
-            "etc/ssl/certs/"
-        ));
-        assert!(!has_path_frag("fetc/ssl/certs/ca.crt", "etc/ssl/certs/"));
-        assert!(!has_path_frag("", "x"));
     }
 }

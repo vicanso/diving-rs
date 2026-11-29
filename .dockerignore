@@ -9,12 +9,9 @@
 **/.DS_Store
 target
 **/target
-app
 assets
 docs
 hooks
-web/node_modules
-web/dist
 crates/diving-web/dist
 *.tar
 *.tar.gz

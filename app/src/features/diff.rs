@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use diving_core::{
-    BaseLayerMode, BaseLayerSkipReason, ChangeSet, DiffLayer, ImageDiff, ParityStatus,
+use diving_model::{
+    BaseLayerMode, BaseLayerSkipReason, ChangeSet, DiffLayer, FileChange, ImageDiff, ParityStatus,
     Recommendation,
 };
 use nsh_core::AccessibilityState;
@@ -1825,7 +1825,7 @@ fn file_changes_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement
 }
 
 fn step_diff_file_selection(
-    bucket_data: &Memo<(usize, usize, SharedRef<Vec<diving_core::FileChange>>)>,
+    bucket_data: &Memo<(usize, usize, SharedRef<Vec<FileChange>>)>,
     selected_file_key: Signal<Option<String>>,
     list_ref: &ElementRef,
     delta: isize,
@@ -1852,7 +1852,7 @@ fn step_diff_file_selection(
 }
 
 fn activate_diff_file_row(
-    bucket_data: &Memo<(usize, usize, SharedRef<Vec<diving_core::FileChange>>)>,
+    bucket_data: &Memo<(usize, usize, SharedRef<Vec<FileChange>>)>,
     selected_file_key: Signal<Option<String>>,
     state: &AppState,
     fallback_idx: Option<usize>,

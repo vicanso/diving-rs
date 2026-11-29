@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use diving_core::DockerAnalyzeResult;
+use diving_model::DockerAnalyzeResult;
 use nsh_core::prelude::*;
 
 use crate::domain::{
-    AppState, LayerFilterMode, LayerSortOrder, classify_layer_opcode, format_bytes,
-    layer_matches_filter,
+    AppState, LayerFilterMode, LayerSortOrder, MobileInspectorPane, classify_layer_opcode,
+    format_bytes, layer_matches_filter,
 };
 use crate::i18n::t;
 use crate::ui::{
@@ -193,10 +193,10 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                                 .hover(|s| s.bg(move || theme().accent))
                                 .on_key_down(move |ev: &KeyEvent| {
                                     if matches!(ev.key.as_str(), "Enter" | " ") {
-                                        key_state.select_layer(orig_idx);
+                                        activate_layer(&key_state, orig_idx);
                                     }
                                 })
-                                .on_press(move || click_state.select_layer(orig_idx))
+                                .on_press(move || activate_layer(&click_state, orig_idx))
                                 .child(
                                     text(format!("{:02}", orig_idx + 1))
                                         .w(px(20.0))
@@ -265,6 +265,15 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                     )),
             ),
         )
+}
+
+fn activate_layer(state: &AppState, layer_index: usize) {
+    state.select_layer(layer_index);
+    if untracked(|| window().width) < px(768.0) {
+        state
+            .mobile_inspector_pane
+            .set(MobileInspectorPane::Workspace);
+    }
 }
 
 #[cfg(test)]

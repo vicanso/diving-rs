@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use diving_core::{DockerAnalyzeResult, FileTreeItem};
+use diving_model::{DockerAnalyzeResult, FileTreeItem};
 use nsh_core::AccessibilityState;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
