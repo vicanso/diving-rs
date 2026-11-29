@@ -18,7 +18,7 @@ use std::process::{self, Command};
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
