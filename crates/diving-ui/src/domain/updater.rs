@@ -892,7 +892,7 @@ fn bundle_root_of(exe: &Path) -> Option<PathBuf> {
     (root.extension().is_some_and(|ext| ext == "app")).then(|| root.to_path_buf())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn is_writable_bundle_dest(bundle: &Path) -> bool {
     if bundle.starts_with("/Volumes") {
         return false;
