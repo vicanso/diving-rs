@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use nsh_base::{
     CommandEntry, CommandGroup, CommandItem as BaseCommandItem, ContextMenuElement,
-    ContextMenuEvents, MenuElement, MenuEvent, SheetEvent, TooltipElement, alert_dialog, command,
-    context_menu, dialog, menu, menu_item, menu_separator, popover, sheet, theme, tooltip,
+    ContextMenuEvents, MenuElement, MenuEvent, PopoverEvent, SheetEvent, TooltipElement,
+    alert_dialog, command, context_menu, dialog, menu, menu_item, menu_separator, popover, sheet,
+    theme, tooltip,
 };
 use nsh_core::element::{IntoProp, StyleRefinement};
 use nsh_core::prelude::*;
@@ -190,6 +191,52 @@ pub fn ui_menu_item(
         })
 }
 
+/// Styled checkable toggle item inside `ui_menu`.
+pub fn ui_check_menu_item(
+    label: impl IntoReactive<SharedString>,
+    checked: impl IntoReactive<bool>,
+    disabled: impl IntoReactive<bool>,
+    on_toggle: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    let label = label.into_reactive();
+    let a11y_label = label.clone();
+    let checked = checked.into_reactive();
+    let checked_press = checked.clone();
+    let disabled = disabled.into_reactive();
+    menu_item()
+        .accessibility_label(move || a11y_label.get())
+        .disabled(disabled)
+        .on_select(move || on_toggle(!untracked(|| checked_press.get())))
+        .px_2p5()
+        .py_1p5()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .rounded(radius_inset)
+        .transition_colors()
+        .duration(move || dur(INSTANT))
+        .hover(|s| s.bg(move || theme().accent))
+        .active(|s| s.bg(move || theme().accent))
+        .focus_visible(|s| s.bg(move || theme().accent))
+        .disabled_style(|s| s.opacity(0.45))
+        .child(
+            view()
+                .size(px(14.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(when(
+                    move || checked.get(),
+                    move || ui_icon(IconName::Check, px(14.0), move || theme().primary),
+                )),
+        )
+        .child(
+            text(label)
+                .text_sm()
+                .text_color(move || theme().popover_foreground),
+        )
+}
+
 /// Formats shortcut strings like `"mod+shift+o"` using native platform symbols (`⇧⌘O` / `Ctrl+Shift+O`).
 pub fn format_shortcut_hint(raw: &str) -> String {
     let mut parts: Vec<&str> = raw.split('+').collect();
@@ -239,6 +286,38 @@ pub fn ui_popover(
         .popup_style(popup_surface)
         .popup_starting_style(|s| s.opacity(0.0).scale(0.97).translate_y(px(-4.0)))
         .popup_ending_style(|s| s.opacity(0.0).scale(0.97))
+        .trigger(trigger)
+        .child(content())
+}
+
+/// Controlled styled popover with explicit alignment and open-state synchronization.
+pub fn ui_popover_controlled(
+    open: Signal<bool>,
+    align: Align,
+    trigger: impl IntoElement,
+    content: impl Fn() -> AnyElement + 'static,
+) -> impl IntoElement {
+    let sync_open = track_menu_open_state();
+    let on_change_sync = sync_open.clone();
+    let on_open_sync = sync_open.clone();
+    let on_close_sync = sync_open;
+
+    popover()
+        .open(move || Some(open.get()))
+        .align(align)
+        .offset(px(6.0))
+        .margin(px(8.0))
+        .popup_style(popup_surface)
+        .popup_starting_style(|s| s.opacity(0.0).scale(0.97).translate_y(px(-4.0)))
+        .popup_ending_style(|s| s.opacity(0.0).scale(0.97))
+        .on_open_change(move |event: &PopoverEvent| {
+            if let PopoverEvent::OpenChange(next, _) = event {
+                let _ = open.try_set(*next);
+                on_change_sync(*next);
+            }
+        })
+        .on_open(move || on_open_sync(true))
+        .on_close(move || on_close_sync(false))
         .trigger(trigger)
         .child(content())
 }

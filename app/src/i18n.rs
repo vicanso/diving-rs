@@ -204,6 +204,10 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("kpi.libc_host", "host {0}", "宿主 {0}"),
     ("kpi.libc_ok", "ok", "兼容"),
     ("kpi.libc_too_old", "host glibc too old", "宿主 glibc 过低"),
+    ("kpi.details", "Details", "镜像详情"),
+    ("kpi.details_count", "Details · {0}", "镜像详情 · {0}"),
+    ("kpi.risk_signals", "Risk signals", "风险特征"),
+    ("kpi.view_findings", "View findings", "查看分析发现"),
     (
         "kpi.libc_glibc_on_musl",
         "glibc binary on musl",
@@ -287,6 +291,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("tree.show_meta_cols", "Mode & UID", "权限与属主"),
     ("tree.expand_all", "Expand all", "全部展开"),
     ("tree.collapse_all", "Collapse all", "全部折叠"),
+    ("tree.display_options", "Display options", "显示选项"),
     ("tree.size_all", "All sizes", "全部大小"),
     ("tree.size_100k", "> 100 KB", "> 100 KB"),
     ("tree.size_1m", "> 1 MB", "> 1 MB"),

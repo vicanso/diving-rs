@@ -20,7 +20,7 @@ use crate::i18n::{UiLang, format_user_error, localize_risk_tag, t, tf};
 use crate::ui::{
     BadgeTone, BannerTone, ButtonVariant, IconName, UiSize, danger, font_mono_family, success,
     text_tertiary, theme, ui_badge, ui_banner, ui_button, ui_empty_state, ui_icon,
-    ui_resizable_split, warning,
+    ui_popover_controlled, ui_resizable_split, ui_separator, warning,
 };
 
 /// Renders the full Inspector view once an analysis result is present.
@@ -156,7 +156,7 @@ pub fn inspector_workspace(state: AppState) -> impl IntoElement {
                         )),
                     )
                 })
-                .child(metric_ribbon(&res, &summary, lang))
+                .child(metric_ribbon(&state, &res, &summary, lang))
                 .child(view().flex_1().min_h(px(0.0)).child(ui_resizable_split(
                     left_initial,
                     px(260.0),
@@ -174,7 +174,40 @@ pub fn inspector_workspace(state: AppState) -> impl IntoElement {
         }))
 }
 
+fn compact_base_os(raw: &str) -> String {
+    let stripped = raw.split(" (").next().unwrap_or(raw).trim();
+    if let Some(rest) = stripped.strip_prefix("Red Hat Enterprise Linux ") {
+        format!("RHEL {rest}")
+    } else if let Some(rest) = stripped.strip_prefix("Debian GNU/Linux ") {
+        format!("Debian {rest}")
+    } else if let Some(rest) = stripped.strip_prefix("Alpine Linux ") {
+        format!("Alpine {rest}")
+    } else {
+        stripped.to_owned()
+    }
+}
+
+fn runtime_issue_short_key(issue: &str) -> Option<(&'static str, BadgeTone)> {
+    match issue.trim() {
+        "" => None,
+        "glibc-too-old" => Some(("kpi.libc_too_old", BadgeTone::Danger)),
+        "glibc-on-musl" => Some(("kpi.libc_glibc_on_musl", BadgeTone::Danger)),
+        "musl-on-glibc" => Some(("kpi.libc_musl_on_glibc", BadgeTone::Warning)),
+        _ => Some(("kpi.libc", BadgeTone::Warning)),
+    }
+}
+
+fn metric_divider() -> impl IntoElement {
+    view()
+        .w(px(1.0))
+        .h(px(12.0))
+        .flex_shrink_0()
+        .bg(move || theme().border)
+        .accessibility_elements_hidden(true)
+}
+
 fn metric_ribbon(
+    state: &AppState,
     res: &Arc<DockerAnalyzeResult>,
     summary: &Arc<DockerAnalyzeSummary>,
     lang: Signal<UiLang>,
@@ -199,167 +232,263 @@ fn metric_ribbon(
     let has_waste = wasted_size > 0;
     let platform = format!("{}/{}", res.os, res.arch);
     let base_os = res.base_os.clone();
+    let compact_os = compact_base_os(&base_os);
+    let has_base_os = !base_os.is_empty();
+    let show_compact_os = computed(move || window().width >= px(1080.0));
     let user = res.user.clone();
     let runtime_compat = res.runtime_compat.clone();
+    let runtime_issue = runtime_issue_short_key(&runtime_compat.issue);
     let runtime_tone = format_runtime_compat(&runtime_compat, UiLang::En).map(|(_, tone)| tone);
-    let raw_tags: Vec<String> = res.tags.iter().take(3).cloned().collect();
-    let overflow_tags = res.tags.len().saturating_sub(3);
+    let all_tags: Vec<String> = res.tags.clone();
+    let tag_count = all_tags.len();
+    let has_tags = tag_count > 0;
+    let details_open = signal(false);
+    let jump_state = state.clone();
 
-    let mut items: Vec<AnyElement> = vec![
-        metric_pair(
-            move || SharedString::from(t(lang.get(), "kpi.efficiency")),
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .child(ui_icon(score_icon, px(13.0), score_color))
-                .child(
-                    text(format!("{score}%"))
-                        .text_xs()
-                        .font_family(font_mono_family())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .tabular_nums()
-                        .text_color(score_color),
-                ),
-        )
-        .into_element(),
-        metric_mono_pair(
-            move || SharedString::from(t(lang.get(), "kpi.image_size")),
-            format_bytes(res.total_size),
-        )
-        .into_element(),
-        metric_mono_pair(
-            move || SharedString::from(t(lang.get(), "kpi.compressed")),
-            format_bytes(res.size),
-        )
-        .into_element(),
-        metric_pair(
-            move || SharedString::from(t(lang.get(), "kpi.wasted")),
-            text(if has_waste {
-                format!("{} ({wasted_pct})", format_bytes(wasted_size))
+    let popover_btn = ui_button(
+        move || {
+            SharedString::from(if has_tags {
+                tf(lang.get(), "kpi.details_count", &[&tag_count.to_string()])
             } else {
-                "0 B".to_owned()
+                t(lang.get(), "kpi.details").to_owned()
             })
-            .text_xs()
-            .font_family(font_mono_family())
-            .font_weight(FontWeight::MEDIUM)
-            .tabular_nums()
-            .text_color(move || {
-                if has_waste {
-                    warning()
-                } else {
-                    theme().foreground
-                }
-            }),
-        )
-        .into_element(),
-        metric_mono_pair(
-            move || SharedString::from(t(lang.get(), "kpi.platform")),
-            platform,
-        )
-        .into_element(),
-    ];
-
-    if !base_os.is_empty() {
-        items.push(
-            metric_mono_pair(
-                move || SharedString::from(t(lang.get(), "kpi.base_os")),
-                base_os,
-            )
-            .into_element(),
-        );
-    }
-    if !user.is_empty() {
-        items.push(
-            metric_mono_pair(move || SharedString::from(t(lang.get(), "kpi.user")), user)
-                .into_element(),
-        );
-    }
-    if let Some(tone) = runtime_tone {
-        let rc = runtime_compat.clone();
-        items.push(
-            metric_pair(
-                move || SharedString::from(t(lang.get(), "kpi.libc")),
-                ui_badge(
-                    move || {
-                        SharedString::from(
-                            format_runtime_compat(&rc, lang.get())
-                                .map(|(label, _)| label)
-                                .unwrap_or_default(),
-                        )
-                    },
-                    tone,
-                ),
-            )
-            .into_element(),
-        );
-    }
-    if !raw_tags.is_empty() {
-        items.push(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .children(raw_tags.into_iter().map(move |tag| {
-                    ui_badge(
-                        move || SharedString::from(localize_risk_tag(lang.get(), &tag)),
-                        BadgeTone::Neutral,
-                    )
-                }))
-                .when(overflow_tags > 0, |r| {
-                    r.child(ui_badge(format!("+{overflow_tags}"), BadgeTone::Neutral))
-                })
-                .into_element(),
-        );
-    }
-
-    let item_ys: Vec<Signal<Option<f32>>> = (0..items.len()).map(|_| signal(None)).collect();
+        },
+        if has_tags {
+            ButtonVariant::Outline
+        } else {
+            ButtonVariant::Ghost
+        },
+        UiSize::Xs,
+        Some(if has_tags {
+            IconName::Shield
+        } else {
+            IconName::Layers
+        }),
+        false,
+        false,
+        || {},
+    );
 
     view()
         .w_full()
-        .min_h(px(36.0))
+        .h(px(36.0))
         .flex_row()
-        .flex_wrap()
         .items_center()
-        .gap_x_3()
-        .gap_y_1p5()
+        .justify_between()
+        .gap_3()
         .px_4()
-        .py_1p5()
         .bg(move || theme().background)
         .border_b_1()
         .border_color(move || theme().border)
-        .children(items.into_iter().enumerate().map(|(idx, item)| {
-            let y_sig = item_ys[idx];
-            let next_y_sig = item_ys.get(idx + 1).copied();
+        .child(
             view()
+                .flex_1()
+                .min_w(px(0.0))
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .on_layout(move |bounds: &Bounds<Points>| {
-                    let y = bounds.origin.y.0;
-                    if y_sig
-                        .get_untracked()
-                        .is_none_or(|prev| (prev - y).abs() > 0.5)
-                    {
-                        y_sig.set(Some(y));
-                    }
-                })
-                .child(item)
-                .when_some(next_y_sig, |row, next_sig| {
-                    // Only show the vertical divider when the following item sits on the same row.
-                    row.child(
+                .overflow_hidden()
+                .child(metric_pair(
+                    move || SharedString::from(t(lang.get(), "kpi.efficiency")),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(ui_icon(score_icon, px(13.0), score_color))
+                        .child(
+                            text(format!("{score}%"))
+                                .text_xs()
+                                .font_family(font_mono_family())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .tabular_nums()
+                                .text_color(score_color),
+                        ),
+                ))
+                .child(metric_divider())
+                .child(metric_mono_pair(
+                    move || SharedString::from(t(lang.get(), "kpi.image_size")),
+                    format_bytes(res.total_size),
+                ))
+                .child(metric_divider())
+                .child(metric_mono_pair(
+                    move || SharedString::from(t(lang.get(), "kpi.compressed")),
+                    format_bytes(res.size),
+                ))
+                .child(metric_divider())
+                .child(metric_pair(
+                    move || SharedString::from(t(lang.get(), "kpi.wasted")),
+                    text(if has_waste {
+                        format!("{} ({wasted_pct})", format_bytes(wasted_size))
+                    } else {
+                        "0 B".to_owned()
+                    })
+                    .text_xs()
+                    .font_family(font_mono_family())
+                    .font_weight(FontWeight::MEDIUM)
+                    .tabular_nums()
+                    .text_color(move || {
+                        if has_waste {
+                            warning()
+                        } else {
+                            theme().foreground
+                        }
+                    }),
+                ))
+                .child(when(
+                    move || has_base_os && show_compact_os.get(),
+                    move || {
                         view()
-                            .w(px(1.0))
-                            .h(px(12.0))
-                            .bg(move || match (y_sig.get(), next_sig.get()) {
-                                (Some(y0), Some(y1)) if (y0 - y1).abs() <= 2.0 => theme().border,
-                                _ => AdaptiveColor::from(transparent_black()),
-                            })
-                            .accessibility_elements_hidden(true),
-                    )
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .child(metric_divider())
+                            .child(metric_mono_pair(
+                                move || SharedString::from(t(lang.get(), "kpi.base_os")),
+                                compact_os.clone(),
+                            ))
+                    },
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_shrink_0()
+                .when_some(runtime_issue, |row, (issue_key, issue_tone)| {
+                    row.child(ui_badge(
+                        move || SharedString::from(t(lang.get(), issue_key)),
+                        issue_tone,
+                    ))
                 })
-        }))
+                .child(ui_popover_controlled(
+                    details_open,
+                    Align::End,
+                    popover_btn,
+                    move || {
+                        let platform_val = platform.clone();
+                        let base_os_val = base_os.clone();
+                        let user_val = user.clone();
+                        let rc = runtime_compat.clone();
+                        let tags = all_tags.clone();
+                        let findings_state = jump_state.clone();
+
+                        view()
+                            .w(px(340.0))
+                            .p_3()
+                            .flex_col()
+                            .gap_2()
+                            .child(detail_meta_row(
+                                move || SharedString::from(t(lang.get(), "kpi.platform")),
+                                text(platform_val)
+                                    .text_xs()
+                                    .font_family(font_mono_family())
+                                    .text_color(move || theme().popover_foreground),
+                            ))
+                            .when(!base_os_val.is_empty(), |col| {
+                                col.child(detail_meta_row(
+                                    move || SharedString::from(t(lang.get(), "kpi.base_os")),
+                                    text(base_os_val)
+                                        .text_xs()
+                                        .font_family(font_mono_family())
+                                        .text_color(move || theme().popover_foreground),
+                                ))
+                            })
+                            .when(!user_val.is_empty(), |col| {
+                                col.child(detail_meta_row(
+                                    move || SharedString::from(t(lang.get(), "kpi.user")),
+                                    text(user_val)
+                                        .text_xs()
+                                        .font_family(font_mono_family())
+                                        .text_color(move || theme().popover_foreground),
+                                ))
+                            })
+                            .when_some(runtime_tone, |col, tone| {
+                                col.child(detail_meta_row(
+                                    move || SharedString::from(t(lang.get(), "kpi.libc")),
+                                    ui_badge(
+                                        move || {
+                                            SharedString::from(
+                                                format_runtime_compat(&rc, lang.get())
+                                                    .map(|(label, _)| label)
+                                                    .unwrap_or_default(),
+                                            )
+                                        },
+                                        tone,
+                                    ),
+                                ))
+                            })
+                            .when(!tags.is_empty(), |col| {
+                                col.child(ui_separator())
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                text(move || t(lang.get(), "kpi.risk_signals"))
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || theme().muted_foreground),
+                                            )
+                                            .child(ui_button(
+                                                move || {
+                                                    SharedString::from(t(
+                                                        lang.get(),
+                                                        "kpi.view_findings",
+                                                    ))
+                                                },
+                                                ButtonVariant::Ghost,
+                                                UiSize::Xs,
+                                                None,
+                                                false,
+                                                false,
+                                                move || {
+                                                    let _ = details_open.try_set(false);
+                                                    findings_state
+                                                        .active_tab
+                                                        .set(InspectorTab::Findings);
+                                                },
+                                            )),
+                                    )
+                                    .child(view().flex_row().flex_wrap().gap_1p5().children(
+                                        tags.into_iter().map(move |tag| {
+                                            ui_badge(
+                                                move || {
+                                                    SharedString::from(localize_risk_tag(
+                                                        lang.get(),
+                                                        &tag,
+                                                    ))
+                                                },
+                                                BadgeTone::Neutral,
+                                            )
+                                        }),
+                                    ))
+                            })
+                            .into_element()
+                    },
+                )),
+        )
+}
+
+fn detail_meta_row(
+    label: impl IntoReactive<SharedString>,
+    value: impl IntoElement,
+) -> impl IntoElement {
+    view()
+        .w_full()
+        .flex_row()
+        .items_start()
+        .justify_between()
+        .gap_3()
+        .child(
+            text(label)
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(view().flex_1().min_w(px(0.0)).items_end().child(value))
 }
 
 fn metric_pair(
@@ -543,13 +672,16 @@ mod tests {
             )
         };
         let mut app = Headless::start(config).expect("start inspector ribbon harness");
-        app.wait_for_within("Potential Secrets", Duration::from_secs(2))
-            .expect("risk tags rendered");
+        app.wait_for_within("Details · 3", Duration::from_secs(2))
+            .expect("Details trigger rendered");
 
-        // Status notice must not be duplicated in inspector bottom_status_bar.
+        // Status notice must not be duplicated in inspector bottom_status_bar, and risk tags live in Details popover.
         assert!(!app.shows("Global notice only"));
+        assert!(!app.shows("Potential Secrets"));
+        // Runtime compat alert surfaces inline when issue is present.
+        assert!(app.shows("host glibc too old"));
 
-        // Every visible 1x12 divider must have an item on the same row to its right.
+        // All visible 1x12 dividers stay on a single horizontal strip.
         let nodes = app.screen().layout_nodes();
         let dividers: Vec<_> = nodes
             .iter()
@@ -559,30 +691,30 @@ mod tests {
             })
             .collect();
         assert!(!dividers.is_empty(), "expected metric dividers");
+        let first_y = dividers[0].bounds.origin.y.0;
         for div in dividers {
-            let visible = app
-                .screen()
-                .view_style(&format!("view:{}", div.id))
-                .ok()
-                .flatten()
-                .is_some_and(|s| s.background_color.is_some_and(|bg| (bg & 0xff) > 0));
-            if visible {
-                let has_right_sibling_same_row = nodes.iter().any(|n| {
-                    n.id != div.id
-                        && n.text.is_some()
-                        && (n.bounds.origin.y.0 - div.bounds.origin.y.0).abs() < 12.0
-                        && n.bounds.origin.x.0 > div.bounds.origin.x.0
-                });
-                assert!(
-                    has_right_sibling_same_row,
-                    "visible divider at ({}, {}) has no text on its right on the same row",
-                    div.bounds.origin.x.0, div.bounds.origin.y.0
-                );
-            }
+            assert!(
+                (div.bounds.origin.y.0 - first_y).abs() < 2.0,
+                "metric dividers must stay on a single row"
+            );
         }
 
-        // Risk tags localize reactively in ZH.
+        // Clicking Details · 3 reveals platform, base OS, user, libc compat, and risk tags.
+        app.press("Details · 3").expect("open details popover");
+        app.wait_for_within("Potential Secrets", Duration::from_secs(2))
+            .expect("risk tags rendered inside Details popover");
+        assert!(app.shows("linux/amd64"));
+        assert!(app.shows("debian:12"));
+        assert!(app.shows("root"));
+        assert!(app.shows("Runtime libc"));
+
+        // Switch to ZH and reopen Details popover to verify localization.
         app.press("Switch ZH").expect("switch to ZH");
+        app.wait_for_within("镜像详情 · 3", Duration::from_secs(2))
+            .expect("ZH details button localized");
+        assert!(app.shows("宿主 glibc 过低"));
+        app.press("镜像详情 · 3")
+            .expect("reopen ZH details popover");
         app.wait_for_within("疑似存在密钥", Duration::from_secs(2))
             .expect("ZH risk tag localized");
         assert!(app.shows("以 root 运行"));

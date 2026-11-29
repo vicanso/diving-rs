@@ -17,9 +17,10 @@ use crate::features::sidebar::APP_SIDEBAR_WIDTH;
 use crate::i18n::{UiLang, t, tf};
 use crate::ui::{
     BadgeTone, ButtonVariant, IconName, SelectItem, UiSize, font_mono_family, radius_inset,
-    surface_active, text_tertiary, theme, ui_badge, ui_button, ui_checkbox, ui_context_menu,
-    ui_empty_state, ui_file_icon, ui_icon, ui_icon_button, ui_menu_item, ui_opcode_pill,
-    ui_search_input_with_escape, ui_select, ui_size_bar, ui_status_badge,
+    surface_active, text_tertiary, theme, ui_badge, ui_button, ui_check_menu_item, ui_checkbox,
+    ui_context_menu, ui_empty_state, ui_file_icon, ui_icon, ui_icon_button, ui_menu, ui_menu_item,
+    ui_menu_trigger_icon, ui_opcode_pill, ui_search_input_with_escape, ui_select, ui_size_bar,
+    ui_status_badge,
 };
 
 fn min_size_items(lang: UiLang) -> Vec<SelectItem> {
@@ -35,6 +36,14 @@ fn min_size_items(lang: UiLang) -> Vec<SelectItem> {
 pub fn file_tree_tab(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl IntoElement {
     let selected_layer = state.selected_layer;
     let res_for_index = res.clone();
+    let res_for_has_files = res.clone();
+
+    let layer_has_files = computed(move || {
+        res_for_has_files
+            .file_tree_list
+            .get(selected_layer.get())
+            .is_some_and(|items| !items.is_empty())
+    });
 
     // Build precomputed lowercase/flag index once per layer instead of per keystroke.
     let indexed_layer: Memo<Option<SharedRef<IndexedTree>>> = computed(move || {
@@ -81,14 +90,22 @@ pub fn file_tree_tab(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
         flatten_indexed_tree(&indexed, &filter, &expanded, &collapsed)
     });
 
+    let toolbar_state = state.clone();
+    let header_state = state.clone();
     view()
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
         .flex_col()
         .child(command_inspector(state.clone(), res.clone()))
-        .child(filter_toolbar(state.clone()))
-        .child(column_header(state.clone()))
+        .child(when(
+            move || layer_has_files.get(),
+            move || filter_toolbar(toolbar_state.clone()),
+        ))
+        .child(when(
+            move || layer_has_files.get(),
+            move || column_header(header_state.clone()),
+        ))
         .child(virtual_tree(state, res, rows))
 }
 
@@ -168,24 +185,31 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
                                 .gap_2()
                                 .child(ui_badge(format!("#{}", idx + 1), BadgeTone::Neutral))
                                 .child(ui_opcode_pill(opcode))
-                                .child(
-                                    text(format!(
-                                        "{} → {}",
-                                        format_bytes(layer.size),
-                                        format_bytes(layer.unpack_size)
-                                    ))
-                                    .text_xs()
-                                    .font_family(font_mono_family())
-                                    .tabular_nums()
-                                    .text_color(move || theme().muted_foreground),
-                                )
-                                .child(ui_badge(
-                                    format!(
-                                        "+{} / ~{} / −{}",
-                                        counts.added, counts.modified, counts.removed
-                                    ),
-                                    BadgeTone::Neutral,
-                                )),
+                                .when(layer.size > 0 || layer.unpack_size > 0, |row| {
+                                    row.child(
+                                        text(format!(
+                                            "{} → {}",
+                                            format_bytes(layer.size),
+                                            format_bytes(layer.unpack_size)
+                                        ))
+                                        .text_xs()
+                                        .font_family(font_mono_family())
+                                        .tabular_nums()
+                                        .text_color(move || theme().muted_foreground),
+                                    )
+                                })
+                                .when(
+                                    counts.added > 0 || counts.modified > 0 || counts.removed > 0,
+                                    |row| {
+                                        row.child(ui_badge(
+                                            format!(
+                                                "+{} / ~{} / −{}",
+                                                counts.added, counts.modified, counts.removed
+                                            ),
+                                            BadgeTone::Neutral,
+                                        ))
+                                    },
+                                ),
                         )
                         .child(
                             view()
@@ -321,6 +345,7 @@ fn filter_toolbar(state: AppState) -> impl IntoElement {
     let expand_state = state.clone();
     let collapse_state = state.clone();
     let prov_state = state.clone();
+    let compact_path_state = state.clone();
     let meta_state = state.clone();
     let esc_keyword = state.tree_keyword;
     let esc_ref = state.tree_filter_ref;
@@ -334,11 +359,13 @@ fn filter_toolbar(state: AppState) -> impl IntoElement {
         untracked(|| window().width.0) - initial_sidebar - state.sidebar_width.get_untracked().0;
     let toolbar_width = signal(initial_est.max(360.0));
     let compact_bar = computed(move || toolbar_width.get() < 520.0);
+    let show_trace_label = computed(move || toolbar_width.get() >= 680.0);
 
     view()
         .w_full()
-        .flex_col()
-        .gap_1p5()
+        .flex_row()
+        .items_center()
+        .gap(move || if compact_bar.get() { px(4.0) } else { px(8.0) })
         .px(move || {
             if compact_bar.get() {
                 px(12.0)
@@ -346,7 +373,7 @@ fn filter_toolbar(state: AppState) -> impl IntoElement {
                 px(16.0)
             }
         })
-        .py_2()
+        .py_1p5()
         .bg(move || theme().background)
         .border_b_1()
         .border_color(move || theme().border)
@@ -358,193 +385,130 @@ fn filter_toolbar(state: AppState) -> impl IntoElement {
         })
         .child(
             view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(move || if compact_bar.get() { px(6.0) } else { px(8.0) })
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(move || {
-                            if compact_bar.get() {
-                                px(110.0)
-                            } else {
-                                px(220.0)
-                            }
-                        })
-                        .child(ui_search_input_with_escape(
-                            state.tree_keyword,
-                            move || t(lang.get(), "tree.filter_placeholder").to_owned(),
-                            "Filter files in layer",
-                            UiSize::Sm,
-                            Some("/"),
-                            Some(&state.tree_filter_ref),
-                            true,
-                            None,
-                            Some(Box::new(move || {
-                                esc_keyword.set(String::new());
-                                esc_ref.blur();
-                            })),
-                        )),
-                )
-                .child(
-                    view()
-                        .w(move || {
-                            if compact_bar.get() {
-                                px(90.0)
-                            } else {
-                                px(108.0)
-                            }
-                        })
-                        .flex_shrink_0()
-                        .child(ui_select(
-                            move || min_size_items(lang.get()),
-                            min_size_str,
-                            move || SharedString::from(t(lang.get(), "tree.size_all")),
-                            "Minimum file size filter",
-                            UiSize::Sm,
-                            false,
-                            move |next| {
-                                let parsed = next
-                                    .and_then(|s| s.as_str().parse::<u64>().ok())
-                                    .unwrap_or(0);
-                                state.tree_min_size.set(parsed);
-                            },
-                        )),
-                )
-                .child({
-                    let row1_expand = expand_state.clone();
-                    let row1_collapse = collapse_state.clone();
-                    dynamic(move || {
-                        let s = prov_state.clone();
-                        let e_state = row1_expand.clone();
-                        let c_state = row1_collapse.clone();
-                        if compact_bar.get() {
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .flex_shrink_0()
-                                .child(ui_icon_button(
-                                    IconName::Search,
-                                    "Find across layers",
-                                    Some(move || {
-                                        SharedString::from(t(lang.get(), "provenance.button"))
-                                    }),
-                                    ButtonVariant::Outline,
-                                    UiSize::Sm,
-                                    false,
-                                    false,
-                                    move || s.open_provenance_search(),
-                                ))
-                                .child(ui_icon_button(
-                                    IconName::ChevronDown,
-                                    "Expand all",
-                                    Some(move || {
-                                        SharedString::from(t(lang.get(), "tree.expand_all"))
-                                    }),
-                                    ButtonVariant::Ghost,
-                                    UiSize::Xs,
-                                    false,
-                                    false,
-                                    move || e_state.expand_all_dirs(),
-                                ))
-                                .child(ui_icon_button(
-                                    IconName::ChevronRight,
-                                    "Collapse all",
-                                    Some(move || {
-                                        SharedString::from(t(lang.get(), "tree.collapse_all"))
-                                    }),
-                                    ButtonVariant::Ghost,
-                                    UiSize::Xs,
-                                    false,
-                                    false,
-                                    move || c_state.collapse_all_dirs(),
-                                ))
-                                .into_element()
-                        } else {
-                            ui_button(
-                                move || SharedString::from(t(lang.get(), "provenance.button")),
-                                ButtonVariant::Outline,
-                                UiSize::Sm,
-                                Some(IconName::Search),
-                                false,
-                                false,
-                                move || s.open_provenance_search(),
-                            )
-                            .into_element()
-                        }
-                    })
-                }),
+                .flex_1()
+                .min_w(move || {
+                    if compact_bar.get() {
+                        px(72.0)
+                    } else {
+                        px(160.0)
+                    }
+                })
+                .child(ui_search_input_with_escape(
+                    state.tree_keyword,
+                    move || t(lang.get(), "tree.filter_placeholder").to_owned(),
+                    "Filter files in layer",
+                    UiSize::Sm,
+                    Some("/"),
+                    Some(&state.tree_filter_ref),
+                    true,
+                    None,
+                    Some(Box::new(move || {
+                        esc_keyword.set(String::new());
+                        esc_ref.blur();
+                    })),
+                )),
         )
         .child(
             view()
-                .w_full()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(move || if compact_bar.get() { px(6.0) } else { px(12.0) })
-                        .child(ui_checkbox(
-                            move || SharedString::from(t(lang.get(), "tree.modifications_only")),
-                            state.tree_modifications_only,
-                            false,
-                            false,
-                            move |next| state.tree_modifications_only.set(next),
-                        ))
-                        .child(ui_checkbox(
-                            move || SharedString::from(t(lang.get(), "tree.compact_paths")),
-                            state.tree_compact_paths,
-                            false,
-                            false,
-                            move |next| state.tree_compact_paths.set(next),
-                        ))
-                        .child(ui_checkbox(
-                            move || SharedString::from(t(lang.get(), "tree.show_meta_cols")),
-                            state.tree_show_meta_cols,
-                            false,
-                            false,
-                            move |next| meta_state.set_tree_show_meta_cols(next),
-                        )),
-                )
-                .child(when(
-                    move || !compact_bar.get(),
-                    move || {
-                        let e_state = expand_state.clone();
-                        let c_state = collapse_state.clone();
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .flex_shrink_0()
-                            .child(ui_button(
-                                move || SharedString::from(t(lang.get(), "tree.expand_all")),
-                                ButtonVariant::Ghost,
-                                UiSize::Sm,
-                                None,
-                                false,
-                                false,
-                                move || e_state.expand_all_dirs(),
-                            ))
-                            .child(ui_button(
-                                move || SharedString::from(t(lang.get(), "tree.collapse_all")),
-                                ButtonVariant::Ghost,
-                                UiSize::Sm,
-                                None,
-                                false,
-                                false,
-                                move || c_state.collapse_all_dirs(),
-                            ))
+                .w(move || {
+                    if compact_bar.get() {
+                        px(82.0)
+                    } else {
+                        px(104.0)
+                    }
+                })
+                .flex_shrink_0()
+                .child(ui_select(
+                    move || min_size_items(lang.get()),
+                    min_size_str,
+                    move || SharedString::from(t(lang.get(), "tree.size_all")),
+                    "Minimum file size filter",
+                    UiSize::Sm,
+                    false,
+                    move |next| {
+                        let parsed = next
+                            .and_then(|s| s.as_str().parse::<u64>().ok())
+                            .unwrap_or(0);
+                        state.tree_min_size.set(parsed);
                     },
                 )),
         )
+        .child(ui_checkbox(
+            move || SharedString::from(t(lang.get(), "tree.modifications_only")),
+            state.tree_modifications_only,
+            false,
+            false,
+            move |next| state.tree_modifications_only.set(next),
+        ))
+        .child(ui_icon_button(
+            IconName::ChevronDown,
+            "Expand all",
+            Some(move || SharedString::from(t(lang.get(), "tree.expand_all"))),
+            ButtonVariant::Ghost,
+            UiSize::Sm,
+            false,
+            false,
+            move || expand_state.expand_all_dirs(),
+        ))
+        .child(ui_icon_button(
+            IconName::ChevronRight,
+            "Collapse all",
+            Some(move || SharedString::from(t(lang.get(), "tree.collapse_all"))),
+            ButtonVariant::Ghost,
+            UiSize::Sm,
+            false,
+            false,
+            move || collapse_state.collapse_all_dirs(),
+        ))
+        .child(
+            ui_menu(ui_menu_trigger_icon(
+                IconName::Filter,
+                "Display options",
+                Some(move || SharedString::from(t(lang.get(), "tree.display_options"))),
+                ButtonVariant::Ghost,
+                UiSize::Sm,
+                false,
+            ))
+            .child(ui_check_menu_item(
+                move || SharedString::from(t(lang.get(), "tree.compact_paths")),
+                compact_path_state.tree_compact_paths,
+                false,
+                move |next| compact_path_state.tree_compact_paths.set(next),
+            ))
+            .child(ui_check_menu_item(
+                move || SharedString::from(t(lang.get(), "tree.show_meta_cols")),
+                meta_state.tree_show_meta_cols,
+                false,
+                move |next| meta_state.set_tree_show_meta_cols(next),
+            )),
+        )
+        .child(dynamic(move || {
+            let s = prov_state.clone();
+            if show_trace_label.get() {
+                ui_button(
+                    move || SharedString::from(t(lang.get(), "provenance.button")),
+                    ButtonVariant::Outline,
+                    UiSize::Sm,
+                    Some(IconName::Search),
+                    false,
+                    false,
+                    move || s.open_provenance_search(),
+                )
+                .into_element()
+            } else {
+                ui_icon_button(
+                    IconName::Search,
+                    "Trace across layers",
+                    Some(move || SharedString::from(t(lang.get(), "provenance.button"))),
+                    ButtonVariant::Outline,
+                    UiSize::Sm,
+                    false,
+                    false,
+                    move || s.open_provenance_search(),
+                )
+                .into_element()
+            }
+        }))
 }
 
 fn column_header(state: AppState) -> impl IntoElement {
@@ -682,6 +646,7 @@ fn virtual_tree(
     let selected_file = state.selected_file_path;
     let show_meta = state.tree_show_meta_cols;
     let empty_res = res.clone();
+    let empty_prov_state = state.clone();
 
     let list_ref = element_ref();
     let focus_in_state = state.clone();
@@ -1048,11 +1013,23 @@ fn virtual_tree(
         } else {
             "tree.empty_filter"
         };
+        let trace_state = empty_prov_state.clone();
         ui_empty_state(
             IconName::Folder,
             move || SharedString::from(t(lang.get(), title_key)),
             "",
-            None,
+            layer_empty.then(|| {
+                ui_button(
+                    move || SharedString::from(t(lang.get(), "provenance.button")),
+                    ButtonVariant::Outline,
+                    UiSize::Sm,
+                    Some(IconName::Search),
+                    false,
+                    false,
+                    move || trace_state.open_provenance_search(),
+                )
+                .into_element()
+            }),
         )
     }))
 }
@@ -1204,11 +1181,16 @@ mod tests {
         app.wait_for_within("Copied", Duration::from_secs(1))
             .expect("Copied state shown");
 
-        // Switching to layer 1 resets Copied immediately and disables Copy digest for empty digest.
+        // Switching to layer 1 (0 files) resets Copied, disables Copy digest, and hides empty filter/header bars.
         app.press("Switch layer 1").expect("switch to layer 1");
         app.wait_for_within("Copy digest", Duration::from_secs(2))
             .expect("Copied reset on layer switch");
         assert_eq!(app.screen().enabled("Copy digest"), Ok(false));
+        app.wait_for_gone("Modifications", Duration::from_secs(2))
+            .expect("filter toolbar hidden on 0-file layer");
+        assert!(!app.shows("Path"));
+        assert!(app.shows("No files in this layer (metadata / config only)."));
+        assert!(app.shows("Trace across layers"));
 
         // Unmounting within 1.5s after copying on layer 0 must not panic.
         app.press("Unmount file tree").expect("unmount tab");
@@ -1375,6 +1357,8 @@ mod tests {
         let res = file_tree_fixture();
         state.result.set(Some(res.clone()));
         let measured_h = signal(0.0f32);
+        let compact_paths = state.tree_compact_paths;
+        let show_meta = state.tree_show_meta_cols;
         view()
             .flex_col()
             .child(
@@ -1386,7 +1370,14 @@ mod tests {
                     })
                     .child(filter_toolbar(state)),
             )
-            .child(text(move || format!("toolbar_h={:.1}", measured_h.get())))
+            .child(text(move || {
+                format!(
+                    "toolbar_h={:.1};compact={};meta={}",
+                    measured_h.get(),
+                    compact_paths.get(),
+                    show_meta.get()
+                )
+            }))
     }
 
     #[test]
@@ -1402,22 +1393,43 @@ mod tests {
         };
         let mut app = Headless::start(config).expect("start compact toolbar harness");
         app.wait_for_within("Modifications", Duration::from_secs(2))
-            .expect("compact checkboxes visible");
-        let h_text = app
+            .expect("compact checkbox visible");
+        let status_text = app
             .screen()
             .texts()
             .into_iter()
             .find(|t| t.starts_with("toolbar_h="))
             .expect("measured toolbar height text")
             .to_owned();
-        let height: f32 = h_text
+        let height: f32 = status_text
+            .split(';')
+            .next()
+            .expect("height prefix")
             .trim_start_matches("toolbar_h=")
             .parse()
             .expect("numeric height");
         assert!(
-            height > 0.0 && height <= 88.0,
-            "compact filter_toolbar wrapped beyond 2 rows (height={height:.1})"
+            height > 0.0 && height <= 44.0,
+            "streamlined filter_toolbar must stay on 1 row (height={height:.1})"
         );
+
+        app.press("Display options")
+            .expect("open Display options menu");
+        app.wait_for_within("Compact paths", Duration::from_secs(2))
+            .expect("Compact paths menu item visible");
+        assert!(app.shows("Mode & UID"));
+        app.press("Compact paths")
+            .expect("toggle Compact paths off");
+        app.wait_for_within("text:/compact=false;meta=false/", Duration::from_secs(2))
+            .expect("Compact paths state toggled");
+
+        app.press("Display options")
+            .expect("reopen Display options menu");
+        app.wait_for_within("Mode & UID", Duration::from_secs(2))
+            .expect("Mode & UID menu item visible");
+        app.press("Mode & UID").expect("toggle Mode & UID on");
+        app.wait_for_within("text:/compact=false;meta=true/", Duration::from_secs(2))
+            .expect("Mode & UID state toggled");
     }
 
     #[component]

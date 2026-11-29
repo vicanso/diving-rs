@@ -294,7 +294,7 @@
 - **核心对象**：`AnalyzeReport`（概览描述、风险标签、`Layer[]`、`FileTreeList[][]`、`wastedList`、`sensitiveFiles`、`duplicateGroups`、`bigModifiedFileList`、`recommendations`、`dockerfile`）。
 - **区域拆解与对齐脊线**：
   1. **Stale 离线缓存横幅（条件出现）**：仅当 `stale_as_of` 有值时出现在 KPI 顶部，使用 `warning-soft` 底色 + 警告图标 + 说明文字 + 右侧 `Retry` 按钮；在线新鲜结果不占用垂直高度。
-  2. **KPI Strip（顶层摘要条）**：单块浅底发丝线横条，内部以 `1pt` 垂直分隔线区分平等指标：`效率评分（彩色状态文本 + 图标）` | `镜像解压大小` | `浪费空间（若 >0 配警告色）` | `OS/ARCH` | `Base OS` | `运行用户` | `Runtime libc`；末尾若存在风险标签（`tags`）则克制展现（单条中性或语义小徽章，限制总数溢出提示）。
+  2. **KPI Strip（单行顶层摘要条 + 详情浮层）**：固定单行高度（`36pt`）浅底发丝线横条：左侧以 `1pt` 垂直分隔线区隔核心体积指标 `效率评分（彩色状态文本 + 图标）` | `镜像解压大小` | `压缩大小` | `浪费空间（若 >0 配警告色）` 及宽屏下（`>= 1080pt`）简短 `Base OS`；右侧仅在 `runtime_compat.issue` 非空时外露紧凑运行时告警徽章，并统一由 `Details`（`镜像详情`）受控 `Popover` 收纳完整 `Platform`、完整 `Base OS`、`User`、`Runtime libc` 探测结论及全部风险特征标签与一键跳转 `Findings` 入口。
   3. **左侧 Master 栏 — `LayerTimeline`（镜像层时间线）**：
      - 顶栏标题 `Layers` + 右对齐计数与总压缩大小；下一行 3 段式过滤胶囊 `All (N)` / `Has files (M)` / `> 1 MB (K)`。
      - 列表采用严格对齐的 5 条垂直脊线，整行圆角背景填充标记选中态（**禁止**左侧装饰色条）：
@@ -308,7 +308,7 @@
      顶部单一滑块指示型 `Tabs`：`File Tree (n)` | `Treemap` | `Findings (n)` | `Dockerfile`。
      - **Tab 1：`File Tree`（虚拟化文件树，最高频区）**：
        - **顶部可折叠 `CommandInspector`**：默认最多展示 6 行格式化构建指令，可点击 `Show N more lines` 展开/收起；元信息条展示 `#序号` + `Opcode` + 压缩/解压大小 + 压缩比 + 文件变更统计（`(+a / ~m / -r)`）+ 一键复制 Digest（点击后切换至 `Copied` 反馈 1.5s）+ 自动换行切换。
-       - **过滤工具栏**：关键词搜索框（带 `/` 快捷键提示与清除按钮）+ `Modifications`（仅看改/删）+ 最小体积过滤下拉（All / `> 100 KB` / `> 1 MB` / `> 10 MB`）+ `Compact paths` + `Mode & UID` 勾选 + `Expand all` / `Collapse all`（工具栏控件统一 `Size::Sm` 24pt 高度与基线对齐）。
+       - **单行过滤工具栏（空文件元数据层自动隐藏）**：当选中层为 0 文件的纯元数据/配置层时自动隐藏工具栏与空列表头（在空状态提供 `Trace across layers` 按钮）；有文件层时统一为单行紧凑条：`过滤框（带 / 快捷键提示与清除按钮）` + `体积门槛下拉` + `Modifications` 勾选 + `Expand all` / `Collapse all` 图标按钮 + `Display options`（收纳 `Compact paths` 与 `Mode & UID` 勾选菜单项）+ `Trace across layers`（窄面板自动折叠为图标按钮）。
        - **固定表头 + `virtual_list` 虚拟化树表**：共享一致列轨道与内边距脊线，右侧滚动条紧贴滚动区右边缘，不被内边距拉进内部：
          - 列 1 `Status`（`44pt`）：固定符号 `+` / `~` / `−` 配状态色；
          - 列 2 `Mode`（可选，`84pt` Mono）与 列 3 `UID:GID`（可选，`72pt` Mono）；
