@@ -8,8 +8,9 @@ use nsh_core::prelude::*;
 use crate::domain::{AppState, compute_what_if_projection, format_bytes};
 use crate::i18n::{UiLang, localize_category, localize_severity, strip_inline_markdown, t, tf};
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, IconName, UiSize, font_mono_family, radius_inset, theme,
-    ui_badge, ui_banner, ui_button, ui_empty_state, ui_panel_titled, ui_separator,
+    BadgeTone, BannerTone, ButtonVariant, IconName, UiSize, font_mono_family, is_terminal,
+    radius_inset, theme, ui_badge, ui_banner, ui_button, ui_empty_state, ui_panel_titled,
+    ui_separator,
 };
 
 const FINDINGS_COLLAPSED_LIMIT: usize = 40;
@@ -55,12 +56,13 @@ pub fn findings_tab(
     let wide_layout = computed(move || window().width >= px(1100.0));
     let res_unstripped = res.clone();
 
+    let terminal = is_terminal();
     scroll().flex_1().min_h(px(0.0)).child(
         view()
             .w_full()
-            .p_6()
+            .p(if terminal { px(4.0) } else { px(24.0) })
             .flex_col()
-            .gap_6()
+            .gap(if terminal { px(8.0) } else { px(24.0) })
             .child(recommendations_panel(res.clone(), summary.clone(), lang))
             .child(dynamic(move || {
                 if wide_layout.get() {

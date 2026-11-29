@@ -18,9 +18,9 @@ use diving_core::{
     Analyzer, BaseLayerMode, DiffOptions, DockerAnalyzeResult, GateFailure, Lang, ProgressCallback,
     ProgressEvent, RegistryCredentials,
 };
+#[cfg(feature = "tui")]
+use diving_ui::TuiLaunch;
 use tracing::error;
-
-use crate::ui;
 
 /// A tool for exploring, diffing, and linting Docker/OCI container image layers.
 #[derive(Parser, Debug)]
@@ -376,11 +376,22 @@ fn write_output_target(
     Ok(false)
 }
 
+#[cfg(feature = "tui")]
+pub type RunResult = Option<TuiLaunch>;
+#[cfg(not(feature = "tui"))]
+pub type RunResult = ();
+
+enum AnalyzeOutcome {
+    Done(bool),
+    #[cfg(feature = "tui")]
+    LaunchTui(Box<TuiLaunch>),
+}
+
 async fn analyze(
     analyzer: &Analyzer,
     loaded: &LoadedConfig,
     opts: AnalyzeRunOptions,
-) -> Result<bool, String> {
+) -> Result<AnalyzeOutcome, String> {
     let AnalyzeRunOptions {
         image,
         output_file,
@@ -461,7 +472,7 @@ async fn analyze(
 
     let wants_output = !output_file.is_empty() || summary_file.is_some();
     if reported && !is_ci() && !wants_output {
-        return Ok(true);
+        return Ok(AnalyzeOutcome::Done(true));
     }
 
     if is_ci() || wants_output {
@@ -539,12 +550,27 @@ async fn analyze(
             write_output_target(target, &md, wrote_stdout, &mut out)?;
         }
         if is_ci() && !failures.is_empty() {
-            return Ok(false);
+            return Ok(AnalyzeOutcome::Done(false));
         }
+        Ok(AnalyzeOutcome::Done(true))
     } else {
-        ui::run_app(result, lang).map_err(|item| item.to_string())?;
+        #[cfg(feature = "tui")]
+        {
+            Ok(AnalyzeOutcome::LaunchTui(Box::new(TuiLaunch {
+                image_ref: image,
+                result: Arc::new(result),
+                lang,
+                analyzer: analyzer.clone(),
+                config_dir: None,
+            })))
+        }
+        #[cfg(not(feature = "tui"))]
+        {
+            let _ = analyzer;
+            let _ = result;
+            Err("interactive TUI is disabled in this build (compiled without the `tui` feature); pass `-o`, `--summary`, or `CI=true`".to_string())
+        }
     }
-    Ok(true)
 }
 
 async fn diff(
@@ -664,7 +690,7 @@ async fn push_notifications(
     Ok(())
 }
 
-pub async fn run(args: Args, loaded: LoadedConfig, analyzer: Analyzer) {
+pub async fn run(args: Args, loaded: LoadedConfig, analyzer: Analyzer) -> RunResult {
     let lang = Lang::resolve(args.lang.as_deref());
     let ai_cfg = AiConfig::resolve(
         args.ai_api_key.as_deref(),
@@ -733,6 +759,7 @@ pub async fn run(args: Args, loaded: LoadedConfig, analyzer: Analyzer) {
                 exit_on(outcome, lang);
             })
             .await;
+        Default::default()
     } else if let Some(value) = args.image.filter(|s| !s.trim().is_empty()) {
         TRACE_ID
             .scope(generate_trace_id(), async {
@@ -753,9 +780,20 @@ pub async fn run(args: Args, loaded: LoadedConfig, analyzer: Analyzer) {
                     },
                 )
                 .await;
-                exit_on(outcome, lang);
+                match outcome {
+                    Ok(AnalyzeOutcome::Done(passed)) => {
+                        exit_on(Ok(passed), lang);
+                        Default::default()
+                    }
+                    #[cfg(feature = "tui")]
+                    Ok(AnalyzeOutcome::LaunchTui(launch)) => Some(*launch),
+                    Err(err) => {
+                        exit_on(Err(err), lang);
+                        Default::default()
+                    }
+                }
             })
-            .await;
+            .await
     } else {
         let mut cmd = Args::command();
         let _ = cmd.write_help(&mut io::stderr());

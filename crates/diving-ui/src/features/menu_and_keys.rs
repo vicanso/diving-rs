@@ -1,12 +1,15 @@
 //! Global desktop keyboard shortcuts and native localized application menu bar.
 
 use nsh_core::desktop::MenuRole;
+#[cfg(not(target_arch = "wasm32"))]
+use nsh_core::element::desktop::quit;
 use nsh_core::element::desktop::{MenuItem, set_application_menu};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 use crate::domain::{AppRoute, AppState, InspectorTab, UpdatePhase, visible_layer_indices};
 use crate::i18n::{UiLang, t, tf};
+use crate::ui::is_terminal;
 
 /// Registers global keyboard bindings and reactive desktop menu items inside the root owner.
 pub fn install_desktop_menus_and_keys(state: AppState) {
@@ -17,7 +20,7 @@ pub fn install_desktop_menus_and_keys(state: AppState) {
 /// Registers reactive desktop menu items at the application root so the menu bar
 /// survives when desktop windows close.
 pub fn install_application_menu(state: AppState) {
-    if os().is_desktop() {
+    if os().is_desktop() && !is_terminal() {
         let menu_state = state;
         effect(move || {
             let lang = menu_state.lang.get();
@@ -156,6 +159,83 @@ pub fn bind_global_keys(state: AppState) {
         step_selected_layer(&down_state, 1);
     });
 
+    if is_terminal() {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let quit_state = state.clone();
+            on_key_with(
+                "q",
+                KeyOptions {
+                    when: When::NotEditing,
+                    ..Default::default()
+                },
+                move |_| {
+                    if !quit_state.any_overlay_open() {
+                        quit();
+                    }
+                },
+            );
+        }
+
+        for (key, delta) in [("j", 1_isize), ("k", -1), ("pagedown", 5), ("pageup", -5)] {
+            let s = state.clone();
+            on_key_with(key, nav_options, move |_| {
+                step_selected_layer(&s, delta);
+            });
+        }
+        for (key, to_end) in [("home", false), ("end", true)] {
+            let s = state.clone();
+            on_key_with(key, nav_options, move |_| {
+                jump_selected_layer(&s, to_end);
+            });
+        }
+
+        let term_act = KeyOptions {
+            when: When::NotEditing,
+            ..Default::default()
+        };
+        let order_state = state.clone();
+        on_key_with("r", term_act, move |_| {
+            if !order_state.any_overlay_open() {
+                order_state.toggle_layer_order();
+            }
+        });
+        for (key, tab) in [
+            ("1", InspectorTab::FileTree),
+            ("2", InspectorTab::Treemap),
+            ("3", InspectorTab::Findings),
+            ("4", InspectorTab::Dockerfile),
+        ] {
+            let tab_state = state.clone();
+            on_key_with(key, term_act, move |_| {
+                if !tab_state.any_overlay_open() && tab_state.result.get_untracked().is_some() {
+                    tab_state.active_tab.set(tab);
+                    tab_state.route.set(AppRoute::Inspector);
+                }
+            });
+        }
+        let mods_state = state.clone();
+        on_key_with("m", term_act, move |_| {
+            if !mods_state.any_overlay_open()
+                && mods_state.route.get_untracked() == AppRoute::Inspector
+                && mods_state.active_tab.get_untracked() == InspectorTab::FileTree
+            {
+                let cur = mods_state.tree_modifications_only.get_untracked();
+                mods_state.tree_modifications_only.set(!cur);
+            }
+        });
+        let reset_state = state.clone();
+        on_key_with("0", term_act, move |_| {
+            if !reset_state.any_overlay_open()
+                && reset_state.route.get_untracked() == AppRoute::Inspector
+                && reset_state.active_tab.get_untracked() == InspectorTab::FileTree
+            {
+                reset_state.tree_modifications_only.set(false);
+                reset_state.tree_keyword.set(String::new());
+            }
+        });
+    }
+
     let esc_state = state.clone();
     // Keep Command Palette out of this memo so when Command Palette opens over
     // another overlay (e.g., File Preview Sheet), `effect` does not re-run and
@@ -193,6 +273,14 @@ pub fn bind_global_keys(state: AppState) {
 }
 
 fn step_selected_layer(state: &AppState, delta: isize) {
+    move_selected_layer(state, Some(delta), false);
+}
+
+fn jump_selected_layer(state: &AppState, to_end: bool) {
+    move_selected_layer(state, None, to_end);
+}
+
+fn move_selected_layer(state: &AppState, delta: Option<isize>, to_end: bool) {
     if state.file_tree_focused.get_untracked()
         || state.any_overlay_open()
         || state.route.get_untracked() != AppRoute::Inspector
@@ -212,13 +300,23 @@ fn step_selected_layer(state: &AppState, delta: isize) {
         return;
     }
     let cur = state.selected_layer.get_untracked();
-    let next = match visible.iter().position(|&idx| idx == cur) {
-        Some(pos) => {
-            let target_pos = (pos as isize + delta).clamp(0, (visible.len() - 1) as isize) as usize;
-            visible[target_pos]
+    let next = match delta {
+        Some(step) => match visible.iter().position(|&idx| idx == cur) {
+            Some(pos) => {
+                let target_pos =
+                    (pos as isize + step).clamp(0, (visible.len() - 1) as isize) as usize;
+                visible[target_pos]
+            }
+            None if step >= 0 => visible[0],
+            None => *visible.last().unwrap_or(&visible[0]),
+        },
+        None => {
+            if to_end {
+                *visible.last().unwrap_or(&visible[0])
+            } else {
+                visible[0]
+            }
         }
-        None if delta >= 0 => visible[0],
-        None => *visible.last().unwrap_or(&visible[0]),
     };
     state.select_layer(next);
 }

@@ -15,6 +15,18 @@ rust-version.workspace = true
 name = "diving"
 path = "src/main.rs"
 
+[features]
+default = ["tui"]
+tui = [
+    "dep:crossterm",
+    "dep:diving-ui",
+    "dep:nsh-platform-tui",
+    "dep:ratatui-core",
+    "dep:ratatui-crossterm",
+    "dep:signal-hook",
+    "dep:signal-hook-registry",
+]
+
 [dependencies]
 diving-app = { workspace = true }
 diving-core = { workspace = true }
@@ -22,12 +34,17 @@ bytesize = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 colored = { workspace = true }
-crossterm = { workspace = true }
+crossterm = { workspace = true, optional = true }
+diving-ui = { workspace = true, optional = true }
 mimalloc = { workspace = true }
-ratatui = { workspace = true }
+nsh-platform-tui = { workspace = true, features = ["run-app"], optional = true }
+ratatui-core = { workspace = true, optional = true }
+ratatui-crossterm = { workspace = true, optional = true }
 serde_json = { workspace = true }
-signal-hook = { workspace = true }
-signal-hook-registry = { workspace = true }
+signal-hook = { workspace = true, optional = true }
+signal-hook-registry = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing = { workspace = true }
-unicode-width = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

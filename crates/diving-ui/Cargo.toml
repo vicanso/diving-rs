@@ -1,0 +1,40 @@
+[package]
+name = "diving-ui"
+version.workspace = true
+authors.workspace = true
+edition = "2024"
+description = "Unified Native Shell (NSH) UI library for Diving Desktop, Web, and TUI."
+keywords = ["diving", "docker", "tui", "ui", "nsh"]
+categories = ["command-line-utilities", "development-tools", "gui"]
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+rust-version.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+bytesize = { workspace = true }
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+diving-model = { workspace = true }
+log = "0.4"
+nsh-base = { workspace = true }
+nsh-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+chrono = { version = "0.4.45", features = ["clock"] }
+diving-app = { workspace = true }
+diving-core = { workspace = true }
+flate2 = { workspace = true }
+home = { workspace = true }
+reqwest = { workspace = true }
+ring = { workspace = true }
+tar = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+zip = { version = "9.8.1", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+nsh-engine = { version = "0.7.2", default-features = false }
+nsh-testing = { version = "0.7.2", default-features = false }
+tempfile = { workspace = true }

@@ -1,5 +1,7 @@
 //! Unified 48pt macOS Content Header Bar paired with the collapsible left App Sidebar.
 
+#[cfg(not(target_arch = "wasm32"))]
+use nsh_core::element::desktop::quit;
 use nsh_core::element::desktop::title_bar;
 use nsh_core::prelude::*;
 
@@ -11,9 +13,10 @@ use crate::features::arch_select_items;
 use crate::features::sidebar::APP_SIDEBAR_WIDTH;
 use crate::i18n::{UiLang, t, tf};
 use crate::ui::{
-    ButtonVariant, IconName, SegmentOption, SelectItem, TabOption, UiSize, radius_control, theme,
-    ui_bare_input_with_ref, ui_borderless_select, ui_button, ui_icon_button, ui_image_pill_button,
-    ui_menu, ui_menu_item, ui_menu_separator, ui_menu_trigger_icon_with_dot, ui_segmented, ui_tabs,
+    BadgeTone, ButtonVariant, IconName, SegmentOption, SelectItem, TabOption, UiSize, is_terminal,
+    radius_control, theme, ui_badge, ui_bare_input_with_ref, ui_borderless_select, ui_button,
+    ui_icon_button, ui_image_pill_button, ui_menu, ui_menu_item, ui_menu_separator,
+    ui_menu_trigger_icon_with_dot, ui_segmented, ui_tabs,
 };
 
 fn appearance_icon(appearance: Appearance) -> IconName {
@@ -268,6 +271,10 @@ pub fn more_actions_menu(state: AppState, size: UiSize) -> impl IntoElement {
 
 /// Renders the unified 48pt top header bar for the right main stage.
 pub fn content_header_bar(state: AppState) -> impl IntoElement {
+    if is_terminal() {
+        return terminal_header_bar(state).into_element();
+    }
+
     let route = state.route;
     let sidebar_open = state.app_sidebar_open;
     let lang = state.lang;
@@ -332,6 +339,151 @@ pub fn content_header_bar(state: AppState) -> impl IntoElement {
                 }))
         },
     )
+    .into_element()
+}
+
+fn terminal_tab_button(
+    state: AppState,
+    tab: InspectorTab,
+    shortcut: &'static str,
+    label_key: &'static str,
+    short_key: &'static str,
+) -> impl IntoElement {
+    let lang = state.lang;
+    let active_tab = state.active_tab;
+    dynamic(move || {
+        let click_state = state.clone();
+        let variant = if active_tab.get() == tab {
+            ButtonVariant::Default
+        } else {
+            ButtonVariant::Ghost
+        };
+        ui_button(
+            move || {
+                let key = if window().width < px(760.0) {
+                    short_key
+                } else {
+                    label_key
+                };
+                SharedString::from(format!("[{shortcut}]{}", t(lang.get(), key)))
+            },
+            variant,
+            UiSize::Xs,
+            None,
+            false,
+            false,
+            move || {
+                if click_state.result.get_untracked().is_some() {
+                    click_state.active_tab.set(tab);
+                    click_state.route.set(AppRoute::Inspector);
+                }
+            },
+        )
+    })
+}
+
+fn terminal_header_bar(state: AppState) -> impl IntoElement {
+    let lang = state.lang;
+    let image = state.current_image;
+    let res = state.result;
+
+    view()
+        .h(px(16.0))
+        .w_full()
+        .overflow_hidden()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .px_1()
+        .bg(move || theme().background)
+        .border_b_1()
+        .border_color(move || theme().border)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    text(move || {
+                        let name = image.get();
+                        if name.is_empty() {
+                            t(lang.get(), "common.image_placeholder").to_owned()
+                        } else {
+                            name
+                        }
+                    })
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || theme().foreground),
+                )
+                .child(when(
+                    move || res.get().is_some_and(|r| !r.arch.is_empty()),
+                    move || {
+                        view().flex_shrink_0().child(ui_badge(
+                            move || {
+                                SharedString::from(
+                                    res.get().map(|r| r.arch.clone()).unwrap_or_default(),
+                                )
+                            },
+                            BadgeTone::Neutral,
+                        ))
+                    },
+                )),
+        )
+        .child(
+            view()
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .gap_0()
+                .child(terminal_tab_button(
+                    state.clone(),
+                    InspectorTab::FileTree,
+                    "1",
+                    "tab.files",
+                    "tab.files_short",
+                ))
+                .child(terminal_tab_button(
+                    state.clone(),
+                    InspectorTab::Treemap,
+                    "2",
+                    "tab.treemap",
+                    "tab.treemap_short",
+                ))
+                .child(terminal_tab_button(
+                    state.clone(),
+                    InspectorTab::Findings,
+                    "3",
+                    "tab.findings",
+                    "tab.findings_short",
+                ))
+                .child(terminal_tab_button(
+                    state,
+                    InspectorTab::Dockerfile,
+                    "4",
+                    "tab.dockerfile",
+                    "tab.dockerfile_short",
+                ))
+                .child(ui_button(
+                    move || SharedString::from(format!("[q]{}", t(lang.get(), "common.quit"))),
+                    ButtonVariant::Ghost,
+                    UiSize::Xs,
+                    None,
+                    false,
+                    false,
+                    || {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        quit();
+                    },
+                )),
+        )
 }
 
 fn collapsed_left_nav(state: AppState, lang: Signal<UiLang>) -> impl IntoElement {

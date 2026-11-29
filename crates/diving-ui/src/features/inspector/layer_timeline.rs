@@ -11,9 +11,9 @@ use crate::domain::{
 };
 use crate::i18n::t;
 use crate::ui::{
-    ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, radius_inset, surface_active,
-    text_tertiary, theme, ui_button, ui_context_menu, ui_empty_state, ui_menu_item, ui_opcode_pill,
-    ui_segmented, ui_size_bar, ui_tooltip,
+    ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, is_terminal, radius_inset,
+    surface_active, text_tertiary, theme, ui_button, ui_context_menu, ui_empty_state, ui_menu_item,
+    ui_opcode_pill, ui_segmented, ui_size_bar, ui_tooltip,
 };
 
 /// Renders the master `LayerTimeline` sidebar panel.
@@ -44,6 +44,7 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
         items
     });
 
+    let terminal = is_terminal();
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -53,9 +54,9 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
         .child(
             view()
                 .flex_col()
-                .gap_2()
-                .px_3()
-                .py_2p5()
+                .gap(if terminal { px(4.0) } else { px(8.0) })
+                .px(if terminal { px(4.0) } else { px(12.0) })
+                .py(if terminal { px(0.0) } else { px(10.0) })
                 .border_b_1()
                 .border_color(move || theme().border)
                 .child(
@@ -78,12 +79,17 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                                 .gap_1p5()
                                 .child(
                                     text(move || {
-                                        format!(
-                                            "{}/{layer_count} · {}",
-                                            filtered_entries.get().len(),
-                                            format_bytes(total_compressed)
-                                        )
+                                        let visible = filtered_entries.get().len();
+                                        if terminal {
+                                            format!("{visible}/{layer_count}")
+                                        } else {
+                                            format!(
+                                                "{visible}/{layer_count} · {}",
+                                                format_bytes(total_compressed)
+                                            )
+                                        }
                                     })
+                                    .number_of_lines(1)
                                     .text_xs()
                                     .font_family(font_mono_family())
                                     .tabular_nums()
@@ -140,8 +146,8 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
         .child(
             scroll().flex_1().min_h(px(0.0)).child(
                 view()
-                    .p_2()
-                    .gap_0p5()
+                    .p(if terminal { px(4.0) } else { px(8.0) })
+                    .gap(if terminal { px(0.0) } else { px(2.0) })
                     .flex_col()
                     .child(when(
                         move || filtered_entries.get().is_empty(),
@@ -171,12 +177,12 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                             let key_state = click_state.clone();
                             let row = view()
                                 .w_full()
-                                .min_h(px(30.0))
-                                .px_2()
-                                .py_1()
+                                .min_h(if terminal { px(16.0) } else { px(30.0) })
+                                .px(if terminal { px(4.0) } else { px(8.0) })
+                                .py(if terminal { px(0.0) } else { px(4.0) })
                                 .flex_row()
                                 .items_center()
-                                .gap_1p5()
+                                .gap(if terminal { px(4.0) } else { px(6.0) })
                                 .rounded(radius_inset)
                                 .overflow_hidden()
                                 .focusable(true)

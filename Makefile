@@ -84,7 +84,7 @@ outdated:
 	cargo outdated
 
 # Publish publishable workspace crates in dependency order.
-# `diving-core` and `diving` do not bundle web assets, so no `build-web`
+# `diving-core`, `diving-ui`, and `diving` do not bundle web assets, so no `build-web`
 # or `--allow-dirty` is needed.
 publish:
 	cargo publish -p diving-model \
@@ -92,6 +92,8 @@ publish:
 	&& cargo publish -p diving-core \
 	&& sleep 15 \
 	&& cargo publish -p diving-app \
+	&& sleep 15 \
+	&& cargo publish -p diving-ui \
 	&& sleep 15 \
 	&& cargo publish -p diving
 
@@ -110,7 +112,7 @@ define bump_version
 		kind = "$(1)"; \
 		ver = f"{maj}.{min_}.{pat+1}" if kind == "patch" else f"{maj}.{min_+1}.0" if kind == "minor" else f"{maj+1}.0.0"; \
 		txt = txt[:m.start()] + f"version = \"{ver}\"" + txt[m.end():]; \
-		txt = re.sub(r"^(diving-(?:model|core|app)\s*=\s*\{\s*version\s*=\s*\")(\d+\.\d+\.\d+)(\")", rf"\g<1>{ver}\g<3>", txt, flags=re.M); \
+		txt = re.sub(r"^(diving-(?:model|core|app|ui)\s*=\s*\{\s*version\s*=\s*\")(\d+\.\d+\.\d+)(\")", rf"\g<1>{ver}\g<3>", txt, flags=re.M); \
 		open("Cargo.toml", "w").write(txt); \
 		nsh_path = "app/nsh.json"; \
 		nsh_txt = open(nsh_path).read(); \
@@ -121,8 +123,8 @@ define bump_version
 		app_cargo_txt = re.sub(r"^version\s*=\s*\"[^\"]+\"", f"version = \"{ver}\"", app_cargo_txt, count=1, flags=re.M); \
 		open(app_cargo_path, "w").write(app_cargo_txt); \
 		print(ver)') \
-	&& cargo update -p diving-model -p diving-core -p diving-app -p diving -p diving-web --offline >/dev/null \
-	&& cargo update --manifest-path app/Cargo.toml -p nsh-app-diving -p diving-model -p diving-core -p diving-app --offline >/dev/null \
+	&& cargo update -p diving-model -p diving-core -p diving-app -p diving-ui -p diving -p diving-web --offline >/dev/null \
+	&& cargo update --manifest-path app/Cargo.toml -p nsh-app-diving -p diving-model -p diving-core -p diving-app -p diving-ui --offline >/dev/null \
 	&& python3 scripts/changelog.py generate --version "$$NEXT" --output CHANGELOG.md \
 	&& git add Cargo.toml Cargo.lock app/Cargo.toml app/Cargo.lock app/nsh.json CHANGELOG.md \
 	&& git commit -m "chore: version $$NEXT" \

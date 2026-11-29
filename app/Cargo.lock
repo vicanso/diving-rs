@@ -731,6 +731,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "diving-ui"
+version = "0.13.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytesize",
+ "chrono",
+ "diving-app",
+ "diving-core",
+ "diving-model",
+ "flate2",
+ "home",
+ "log",
+ "nsh-base",
+ "nsh-core",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "tar",
+ "tokio",
+ "zip",
+]
+
+[[package]]
 name = "ed25519"
 version = "2.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2248,16 +2272,8 @@ dependencies = [
 name = "nsh-app-diving"
 version = "0.13.0"
 dependencies = [
- "base64 0.23.1",
- "bytesize",
- "chrono",
- "diving-app",
- "diving-core",
- "diving-model",
+ "diving-ui",
  "env_logger",
- "flate2",
- "home",
- "log",
  "nsh-base",
  "nsh-core",
  "nsh-engine",
@@ -2265,14 +2281,8 @@ dependencies = [
  "nsh-platform-macos",
  "nsh-platform-windows",
  "nsh-testing",
- "reqwest",
- "ring",
- "serde",
- "serde_json",
  "tar",
  "tempfile",
- "tokio",
- "zip",
 ]
 
 [[package]]

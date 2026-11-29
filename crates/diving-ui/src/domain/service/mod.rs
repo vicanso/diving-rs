@@ -73,6 +73,22 @@ impl BackendCapabilities {
             url_routing: true,
         }
     }
+
+    /// Capabilities available when running inside the embedded terminal TUI (`nsh-platform-tui`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub const fn tui() -> Self {
+        Self {
+            local_runtimes: true,
+            local_file_picker: false,
+            native_save_dialog: false,
+            registry_settings: false,
+            self_updater: false,
+            cache_cleanup: true,
+            web_api_token: false,
+            web_mcp_guide: false,
+            url_routing: false,
+        }
+    }
 }
 
 /// MCP server advertisement status returned by `GET /api/latest-images`.
@@ -197,6 +213,8 @@ enum BackendKind {
 #[derive(Clone)]
 pub struct DivingService {
     backend: BackendKind,
+    #[cfg(not(target_arch = "wasm32"))]
+    is_tui: bool,
 }
 
 impl Default for DivingService {
@@ -212,6 +230,7 @@ impl DivingService {
         {
             Self {
                 backend: BackendKind::Local(local::LocalBackend::new()),
+                is_tui: false,
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -224,6 +243,8 @@ impl DivingService {
     pub fn web() -> Self {
         Self {
             backend: BackendKind::Web(web::WebBackend::new(None)),
+            #[cfg(not(target_arch = "wasm32"))]
+            is_tui: false,
         }
     }
 
@@ -231,6 +252,8 @@ impl DivingService {
     pub fn web_with_origin(origin_or_page_url: impl Into<String>) -> Self {
         Self {
             backend: BackendKind::Web(web::WebBackend::new(Some(origin_or_page_url.into()))),
+            #[cfg(not(target_arch = "wasm32"))]
+            is_tui: false,
         }
     }
 
@@ -239,6 +262,7 @@ impl DivingService {
     pub fn with_analyzer(analyzer: Analyzer) -> Self {
         Self {
             backend: BackendKind::Local(local::LocalBackend::with_analyzer(analyzer)),
+            is_tui: false,
         }
     }
 
@@ -249,7 +273,27 @@ impl DivingService {
             backend: BackendKind::Local(local::LocalBackend::with_analyzer_and_config_dir(
                 analyzer, config_dir,
             )),
+            is_tui: false,
         }
+    }
+
+    /// Creates a terminal TUI service backed by a custom `Analyzer` and optional config directory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn tui_with_analyzer(analyzer: Analyzer, config_dir: Option<PathBuf>) -> Self {
+        let backend = match config_dir {
+            Some(dir) => local::LocalBackend::with_analyzer_and_config_dir(analyzer, dir),
+            None => local::LocalBackend::with_analyzer(analyzer),
+        };
+        Self {
+            backend: BackendKind::Local(backend),
+            is_tui: true,
+        }
+    }
+
+    /// Creates a terminal TUI service backed by a custom `Analyzer` and config directory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn tui_with_analyzer_and_config_dir(analyzer: Analyzer, config_dir: PathBuf) -> Self {
+        Self::tui_with_analyzer(analyzer, Some(config_dir))
     }
 
     /// Installs a test callback replacing real CLI execution in [`Self::remove_local`].
@@ -261,6 +305,7 @@ impl DivingService {
         match self.backend {
             BackendKind::Local(local) => Self {
                 backend: BackendKind::Local(local.with_local_remove_hook(hook)),
+                is_tui: self.is_tui,
             },
             BackendKind::Web(_) => {
                 panic!("with_local_remove_hook is only valid on LocalBackend")
@@ -271,6 +316,8 @@ impl DivingService {
     /// Returns capability flags for the active backend.
     pub fn capabilities(&self) -> BackendCapabilities {
         match &self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            BackendKind::Local(_) if self.is_tui => BackendCapabilities::tui(),
             #[cfg(not(target_arch = "wasm32"))]
             BackendKind::Local(_) => BackendCapabilities::desktop(),
             BackendKind::Web(_) => BackendCapabilities::web(),

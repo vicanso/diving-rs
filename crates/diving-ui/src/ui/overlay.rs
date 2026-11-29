@@ -17,8 +17,8 @@ use crate::ui::icons::{IconName, ui_icon};
 use crate::ui::motion::{FAST, INSTANT, dialog_enter_spec, dur};
 use crate::ui::theme::{
     ambient_lang_signal, backdrop_scrim, danger, danger_soft, font_mono_family, info, info_soft,
-    localized_ui_label, radius_control, radius_inset, radius_lg, success, success_soft, warning,
-    warning_soft,
+    is_terminal, localized_ui_label, radius_control, radius_inset, radius_lg, success,
+    success_soft, warning, warning_soft,
 };
 
 /// Re-exported command entry builder for `ui_command_palette`.
@@ -477,7 +477,12 @@ pub fn ui_sheet(
         })
         .backdrop_style(|s| s.bg(|| AdaptiveColor::from(backdrop_scrim())))
         .popup_style(move |s| {
-            s.w(width)
+            let effective_width = if is_terminal() {
+                px((window().width.0 - 32.0).clamp(320.0, width.0))
+            } else {
+                width
+            };
+            s.w(effective_width)
                 .h_full()
                 .flex_col()
                 .bg(move || theme().card)

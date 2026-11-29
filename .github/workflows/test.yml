@@ -44,9 +44,9 @@ jobs:
           rm -rf "$dl_dir"
           echo "${RUNNER_TEMP}/nsh/bin" >> "$GITHUB_PATH"
           "${RUNNER_TEMP}/nsh/bin/nsh" --version
-      # Verify core library and CLI binary compile without web assets.
+      # Verify core library and CLI binary (with and without TUI) compile without web assets.
       - name: check lib and cli without web assets
-        run: cargo check -p diving-core && cargo check -p diving
+        run: cargo check -p diving-core && cargo check -p diving && cargo check -p diving --no-default-features
       # Build the unified NSH Web UI (wasm32) from `app/` and stage `.br`
       # assets into `crates/diving-web/dist/` for `rust-embed`.
       - name: build-web

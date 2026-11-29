@@ -57,10 +57,23 @@ fn main() {
     };
 
     let worker_threads = loaded.config.worker_threads();
-    Builder::new_multi_thread()
+    let runtime = Builder::new_multi_thread()
         .enable_all()
         .worker_threads(worker_threads)
         .build()
-        .unwrap_or_else(|e| panic!("failed to build tokio runtime: {e}"))
-        .block_on(cli::run(args, loaded, analyzer));
+        .unwrap_or_else(|e| panic!("failed to build tokio runtime: {e}"));
+    let launch = runtime.block_on(cli::run(args, loaded, analyzer));
+    drop(runtime);
+
+    #[cfg(feature = "tui")]
+    if let Some(launch) = launch {
+        if let Err(err) = ui::run_app(launch) {
+            error!(err = err.to_string(), "run tui fail");
+            process::exit(EXIT_ERROR);
+        }
+    }
+    #[cfg(not(feature = "tui"))]
+    {
+        let () = launch;
+    }
 }

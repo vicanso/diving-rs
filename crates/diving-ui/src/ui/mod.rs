@@ -50,8 +50,8 @@ pub use overlay::{
 };
 pub use tabs::{TabOption, ui_tabs};
 pub use theme::{
-    app_tokens, border_strong, danger, danger_soft, diverge_down, diverge_up, file_kind_color,
-    font_mono_family, info, info_soft, radius_control, radius_inset, radius_lg, register_fonts,
-    success, success_soft, surface_active, surface_elevated, switch_thumb, switch_track,
-    text_tertiary, treemap_ink, treemap_slot, warning, warning_soft,
+    THEME_JSON, app_tokens, border_strong, danger, danger_soft, diverge_down, diverge_up,
+    file_kind_color, font_mono_family, info, info_soft, is_terminal, radius_control, radius_inset,
+    radius_lg, register_fonts, success, success_soft, surface_active, surface_elevated,
+    switch_thumb, switch_track, text_tertiary, treemap_ink, treemap_slot, warning, warning_soft,
 };

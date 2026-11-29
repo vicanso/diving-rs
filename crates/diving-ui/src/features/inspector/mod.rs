@@ -20,7 +20,7 @@ use crate::features::{active_failed_analyze_image, registry_auth_fix_button};
 use crate::i18n::{UiLang, format_user_error, localize_risk_tag, t, tf};
 use crate::ui::{
     BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, UiSize, danger,
-    font_mono_family, success, text_tertiary, theme, ui_badge, ui_banner, ui_button,
+    font_mono_family, is_terminal, success, text_tertiary, theme, ui_badge, ui_banner, ui_button,
     ui_empty_state, ui_icon, ui_popover_controlled, ui_resizable_split, ui_segmented, ui_separator,
     warning,
 };
@@ -122,14 +122,22 @@ pub fn inspector_workspace(state: AppState) -> impl IntoElement {
             let summary = summary.0;
 
             let retry_state = state.clone();
-            let left_max = px(480.0);
-            let left_initial = px(state
-                .sidebar_width
-                .get_untracked()
-                .0
-                .clamp(260.0, left_max.0));
+            let terminal = is_terminal();
+            let left_max = if terminal { px(320.0) } else { px(480.0) };
+            let left_min = if terminal { px(184.0) } else { px(260.0) };
+            let left_initial = if terminal {
+                px((window().width.0 * 0.36).clamp(left_min.0, left_max.0))
+            } else {
+                px(state
+                    .sidebar_width
+                    .get_untracked()
+                    .0
+                    .clamp(left_min.0, left_max.0))
+            };
             let layer_count = res.layers.len();
-            let narrow_mobile = computed(move || window().width < px(768.0));
+            let narrow_mobile = computed(move || {
+                window().width < if is_terminal() { px(560.0) } else { px(768.0) }
+            });
             let mobile_pane = state.mobile_inspector_pane;
             let pane_state = state.clone();
             let pane_res = res.clone();
@@ -255,7 +263,7 @@ pub fn inspector_workspace(state: AppState) -> impl IntoElement {
                             .flex_col()
                             .child(view().flex_1().min_h(px(0.0)).child(ui_resizable_split(
                                 left_initial,
-                                px(260.0),
+                                left_min,
                                 left_max,
                                 layer_timeline::layer_timeline_panel(
                                     desktop_split.clone(),
@@ -371,14 +379,15 @@ fn metric_ribbon(
         || {},
     );
 
+    let terminal = is_terminal();
     view()
         .w_full()
-        .h(px(36.0))
+        .h(if terminal { px(16.0) } else { px(36.0) })
         .flex_row()
         .items_center()
         .justify_between()
-        .gap_3()
-        .px_4()
+        .gap(if terminal { px(8.0) } else { px(12.0) })
+        .px(if terminal { px(8.0) } else { px(16.0) })
         .bg(move || theme().background)
         .border_b_1()
         .border_color(move || theme().border)
@@ -665,23 +674,30 @@ fn bottom_status_bar(state: AppState) -> impl IntoElement {
     let lang = state.lang;
     let tab = state.active_tab;
     let source = state.current_image;
+    let terminal = is_terminal();
 
     view()
-        .min_h(px(24.0))
+        .min_h(if terminal { px(16.0) } else { px(24.0) })
         .w_full()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap_3()
-        .px_3p5()
-        .py_0p5()
+        .gap(if terminal { px(8.0) } else { px(12.0) })
+        .px(if terminal { px(8.0) } else { px(14.0) })
+        .py(if terminal { px(0.0) } else { px(2.0) })
         .bg(move || theme().background)
         .border_t_1()
         .border_color(move || theme().border)
         .child(
-            text(move || match tab.get() {
-                InspectorTab::FileTree => t(lang.get(), "status.hints_files"),
-                _ => t(lang.get(), "status.hints_general"),
+            text(move || {
+                if is_terminal() {
+                    t(lang.get(), "status.hints_tui")
+                } else {
+                    match tab.get() {
+                        InspectorTab::FileTree => t(lang.get(), "status.hints_files"),
+                        _ => t(lang.get(), "status.hints_general"),
+                    }
+                }
             })
             .flex_1()
             .min_w(px(0.0))

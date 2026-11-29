@@ -4,7 +4,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
 use crate::domain::FileKind;
-use crate::ui::theme::file_kind_color;
+use crate::ui::theme::{file_kind_color, is_terminal};
 
 const INFO_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>"#;
 const LOADER_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>"#;
@@ -117,6 +117,61 @@ impl IconName {
             Self::Trash => include_str!("../../assets/icons/trash.svg"),
         }
     }
+
+    /// Compact 1-cell fallback glyph rendered on `Idiom::Terminal` instead of SVG.
+    pub fn terminal_glyph(self) -> &'static str {
+        match self {
+            Self::Logo => "◆",
+            Self::Search => "/",
+            Self::Folder => "▸",
+            Self::FolderOpen => "▾",
+            Self::File => "·",
+            Self::FileImage => "▪",
+            Self::FileAudio => "♪",
+            Self::FileVideo => "▶",
+            Self::FileCode => "≡",
+            Self::FileConfig => "*",
+            Self::FileText => "≡",
+            Self::FileArchive => "#",
+            Self::FileTerminal => ">",
+            Self::FileBinary => "%",
+            Self::FileKey => "$",
+            Self::FileDatabase => "=",
+            Self::FileFont => "A",
+            Self::Link => "@",
+            Self::Layers => "≡",
+            Self::Treemap => "#",
+            Self::Findings => "!",
+            Self::Info => "i",
+            Self::Loader => "*",
+            Self::Dockerfile => "D",
+            Self::Alert => "!",
+            Self::Shield => "+",
+            Self::Copy => "c",
+            Self::Check => "✓",
+            Self::Sun => "*",
+            Self::Moon => ")",
+            Self::Monitor => "□",
+            Self::Globe => "○",
+            Self::Compare => "⇆",
+            Self::Swap => "⇆",
+            Self::Download => "↓",
+            Self::FolderInput => "→",
+            Self::Container => "▫",
+            Self::ChevronRight => ">",
+            Self::ChevronDown => "v",
+            Self::Close => "×",
+            Self::More => "…",
+            Self::Refresh => "↺",
+            Self::Command => ">",
+            Self::Filter => "~",
+            Self::Eye => "o",
+            Self::PanelLeft => "│",
+            Self::Plus => "+",
+            Self::SortOrder => "↕",
+            Self::Trash => "×",
+        }
+    }
 }
 
 /// Maps a semantic [`FileKind`] to its single-family [`IconName`].
@@ -146,6 +201,15 @@ pub fn ui_icon(
     size_pt: Points,
     color: impl IntoReactive<AdaptiveColor>,
 ) -> impl IntoElement {
+    if is_terminal() {
+        return view()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .accessibility_elements_hidden(true)
+            .child(text(name.terminal_glyph()).text_color(color))
+            .into_element();
+    }
     view()
         .size(size_pt)
         .flex_shrink_0()
@@ -157,6 +221,7 @@ pub fn ui_icon(
                 .size(size_pt)
                 .text_color(color),
         )
+        .into_element()
 }
 
 /// Renders a file-type icon tinted by its theme-adaptive semantic [`FileKind`] token.
@@ -166,6 +231,15 @@ pub fn ui_file_icon(kind: FileKind, size_pt: Points) -> impl IntoElement {
 
 /// Renders a linear-stroke loading spinner rotating smoothly on the UI thread (static under reduced motion).
 pub fn ui_spinner(size_pt: Points, color: impl IntoReactive<AdaptiveColor>) -> impl IntoElement {
+    if is_terminal() {
+        return view()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .accessibility_elements_hidden(true)
+            .child(text(IconName::Loader.terminal_glyph()).text_color(color))
+            .into_element();
+    }
     let angle = animated_value(0.0);
     if !reduce_motion() {
         let _ = Animation::timing(&angle, 360.0, Timing::new(900.0, Easing::Linear))
@@ -184,4 +258,5 @@ pub fn ui_spinner(size_pt: Points, color: impl IntoReactive<AdaptiveColor>) -> i
                 .size(size_pt)
                 .text_color(color),
         )
+        .into_element()
 }

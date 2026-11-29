@@ -1,13 +1,14 @@
 //! Theme tokens and bundled IBM Plex font registration for `Diving Desktop`.
 
 use nsh_base::{Theme, theme, tokens_of};
+use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
 use crate::domain::{AppState, FileKind};
 use crate::i18n::UiLang;
 use crate::ui::data::{FileOpKind, LayerOpcodeKind};
 
-const THEME_JSON: &str = include_str!("../../theme.json");
+pub const THEME_JSON: &str = include_str!("../../theme.json");
 
 const FONT_MONO_REGULAR: &[u8] =
     include_bytes!("../../assets/fonts/ibm-plex-mono-latin-400-normal.woff2");
@@ -21,11 +22,19 @@ pub fn app_tokens() -> Tokens {
     tokens_of(Some(THEME_JSON)).expect("app/theme.json must parse cleanly")
 }
 
+/// Returns `true` when rendering on the terminal cell backend (`Idiom::Terminal`).
+pub fn is_terminal() -> bool {
+    idiom() == Idiom::Terminal
+}
+
 /// Registers the offline IBM Plex Mono woff2 faces synchronously before Frame 1.
 ///
 /// UI sans-serif text intentionally uses the platform native font stack (`SF Pro` / `PingFang SC`
 /// on macOS).
 pub fn register_fonts() {
+    if is_terminal() {
+        return;
+    }
     let faces: [&[u8]; 3] = [FONT_MONO_REGULAR, FONT_MONO_MEDIUM, FONT_MONO_SEMIBOLD];
     for bytes in faces {
         drop(register_font(bytes));

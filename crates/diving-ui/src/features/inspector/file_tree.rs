@@ -16,14 +16,29 @@ use crate::domain::{
 use crate::features::sidebar::APP_SIDEBAR_WIDTH;
 use crate::i18n::{UiLang, t, tf};
 use crate::ui::{
-    BadgeTone, ButtonVariant, IconName, SelectItem, UiSize, font_mono_family, radius_inset,
-    surface_active, text_tertiary, theme, ui_badge, ui_button, ui_check_menu_item, ui_checkbox,
-    ui_context_menu, ui_empty_state, ui_file_icon, ui_icon, ui_icon_button, ui_menu, ui_menu_item,
-    ui_menu_trigger_icon, ui_opcode_pill, ui_search_input_with_escape, ui_select, ui_size_bar,
-    ui_status_badge,
+    BadgeTone, ButtonVariant, IconName, SelectItem, UiSize, font_mono_family, is_terminal,
+    radius_inset, surface_active, text_tertiary, theme, ui_badge, ui_button, ui_check_menu_item,
+    ui_checkbox, ui_context_menu, ui_empty_state, ui_file_icon, ui_icon, ui_icon_button, ui_menu,
+    ui_menu_item, ui_menu_trigger_icon, ui_opcode_pill, ui_search_input_with_escape, ui_select,
+    ui_size_bar, ui_status_badge,
 };
 
-fn command_code_max_height(viewport_height: f32, narrow_mobile: bool, expanded: bool) -> Points {
+fn command_code_max_height(
+    viewport_height: f32,
+    narrow_mobile: bool,
+    expanded: bool,
+    terminal: bool,
+) -> Points {
+    if terminal {
+        if expanded {
+            return px((viewport_height * 0.30).clamp(64.0, 192.0));
+        }
+        return if viewport_height < 420.0 {
+            px(32.0)
+        } else {
+            px(48.0)
+        };
+    }
     let effective_h = if narrow_mobile {
         (viewport_height - 80.0).max(260.0)
     } else {
@@ -340,30 +355,40 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
                                 .w_full()
                                 .max_h(move || {
                                     let win = window();
+                                    let terminal = is_terminal();
+                                    let narrow_thresh =
+                                        if terminal { px(560.0) } else { px(768.0) };
                                     command_code_max_height(
                                         win.height.0,
-                                        win.width < px(768.0),
+                                        win.width < narrow_thresh,
                                         command_expanded.get(),
+                                        terminal,
                                     )
                                 })
-                                .child(view().w_full().px_3().py_2().flex_col().children(
-                                    visible_lines.into_iter().map(move |line| {
-                                        let is_comment = !raw_mode && line.starts_with("# ARG ");
-                                        text(line)
-                                            .text_xs()
-                                            .font_family(font_mono_family())
-                                            .text_color(move || {
-                                                if is_comment {
-                                                    theme().muted_foreground
-                                                } else {
-                                                    theme().foreground
-                                                }
-                                            })
-                                            .number_of_lines(move || {
-                                                if command_wrap.get() { 0_u32 } else { 1_u32 }
-                                            })
-                                    }),
-                                )),
+                                .child(
+                                    view()
+                                        .w_full()
+                                        .px(if is_terminal() { px(4.0) } else { px(12.0) })
+                                        .py(if is_terminal() { px(0.0) } else { px(8.0) })
+                                        .flex_col()
+                                        .children(visible_lines.into_iter().map(move |line| {
+                                            let is_comment =
+                                                !raw_mode && line.starts_with("# ARG ");
+                                            text(line)
+                                                .text_xs()
+                                                .font_family(font_mono_family())
+                                                .text_color(move || {
+                                                    if is_comment {
+                                                        theme().muted_foreground
+                                                    } else {
+                                                        theme().foreground
+                                                    }
+                                                })
+                                                .number_of_lines(move || {
+                                                    if command_wrap.get() { 0_u32 } else { 1_u32 }
+                                                })
+                                        })),
+                                ),
                         ),
                 )
                 .into_element()
@@ -391,20 +416,29 @@ fn filter_toolbar(state: AppState) -> impl IntoElement {
     let compact_bar = computed(move || toolbar_width.get() < 520.0);
     let show_trace_label = computed(move || toolbar_width.get() >= 680.0);
 
+    let terminal = is_terminal();
     view()
         .w_full()
         .flex_shrink_0()
         .flex_row()
         .items_center()
-        .gap(move || if compact_bar.get() { px(4.0) } else { px(8.0) })
+        .gap(move || {
+            if terminal || compact_bar.get() {
+                px(4.0)
+            } else {
+                px(8.0)
+            }
+        })
         .px(move || {
-            if compact_bar.get() {
+            if terminal {
+                px(4.0)
+            } else if compact_bar.get() {
                 px(12.0)
             } else {
                 px(16.0)
             }
         })
-        .py_1p5()
+        .py(if terminal { px(0.0) } else { px(6.0) })
         .bg(move || theme().background)
         .border_b_1()
         .border_color(move || theme().border)
@@ -546,14 +580,15 @@ fn column_header(state: AppState) -> impl IntoElement {
     let lang = state.lang;
     let show_meta = state.tree_show_meta_cols;
 
+    let terminal = is_terminal();
     view()
         .w_full()
-        .h(px(28.0))
+        .h(if terminal { px(16.0) } else { px(28.0) })
         .flex_shrink_0()
         .flex_row()
         .items_center()
-        .gap_2()
-        .px_4()
+        .gap(if terminal { px(4.0) } else { px(8.0) })
+        .px(if terminal { px(4.0) } else { px(16.0) })
         .bg(move || theme().background)
         .border_b_1()
         .border_color(move || theme().border)
@@ -610,18 +645,43 @@ fn step_tree_selection(
     list_ref: &ElementRef,
     delta: isize,
 ) {
+    move_tree_selection(rows, state, list_ref, Some(delta), false);
+}
+
+fn jump_tree_selection(
+    rows: &Memo<Vec<FileTreeRow>>,
+    state: &AppState,
+    list_ref: &ElementRef,
+    to_end: bool,
+) {
+    move_tree_selection(rows, state, list_ref, None, to_end);
+}
+
+fn move_tree_selection(
+    rows: &Memo<Vec<FileTreeRow>>,
+    state: &AppState,
+    list_ref: &ElementRef,
+    delta: Option<isize>,
+    to_end: bool,
+) {
     rows.with_untracked(|list| {
         if list.is_empty() {
             return;
         }
-        let cur_pos = state
-            .selected_file_path
-            .get_untracked()
-            .and_then(|sel| list.iter().position(|row| row.key == sel));
-        let next_pos = match cur_pos {
-            Some(pos) => (pos as isize + delta).clamp(0, (list.len() - 1) as isize) as usize,
-            None if delta >= 0 => 0,
-            None => list.len() - 1,
+        let next_pos = match delta {
+            Some(step) => {
+                let cur_pos = state
+                    .selected_file_path
+                    .get_untracked()
+                    .and_then(|sel| list.iter().position(|row| row.key == sel));
+                match cur_pos {
+                    Some(pos) => (pos as isize + step).clamp(0, (list.len() - 1) as isize) as usize,
+                    None if step >= 0 => 0,
+                    None => list.len() - 1,
+                }
+            }
+            None if to_end => list.len() - 1,
+            None => 0,
         };
         if let Some(row) = list.get(next_pos) {
             state.selected_file_path.set(Some(row.key.clone()));
@@ -748,8 +808,25 @@ fn virtual_tree(
         on_key_with("space", act_opts, move |_| {
             activate_selected_tree_row(&rows, &space_state, None);
         });
+        if is_terminal() {
+            for (key, delta) in [("j", 1_isize), ("k", -1), ("pagedown", 10), ("pageup", -10)] {
+                let s = nav_state.clone();
+                let list = list_ref;
+                on_key_with(key, tree_nav, move |_| {
+                    step_tree_selection(&rows, &s, &list, delta);
+                });
+            }
+            for (key, to_end) in [("home", false), ("end", true)] {
+                let s = nav_state.clone();
+                let list = list_ref;
+                on_key_with(key, tree_nav, move |_| {
+                    jump_tree_selection(&rows, &s, &list, to_end);
+                });
+            }
+        }
     });
 
+    let terminal = is_terminal();
     virtual_list(
         move || rows.with(Vec::len),
         move |at| {
@@ -763,11 +840,11 @@ fn virtual_tree(
 
             let row_view = view()
                 .w_full()
-                .min_h(px(28.0))
+                .min_h(if terminal { px(16.0) } else { px(28.0) })
                 .flex_row()
                 .items_center()
-                .gap_2()
-                .px_4()
+                .gap(if terminal { px(4.0) } else { px(8.0) })
+                .px(if terminal { px(4.0) } else { px(16.0) })
                 .focusable(true)
                 .accessibility_state(move || {
                     let current_key = rows.with(|r| r.get(at.index()).map(|item| item.key.clone()));
@@ -1027,7 +1104,7 @@ fn virtual_tree(
     .element_ref(&list_ref)
     .flex_1()
     .min_h(px(0.0))
-    .estimated_item_size(px(28.0))
+    .estimated_item_size(if terminal { px(16.0) } else { px(28.0) })
     .keys(move || {
         rows.with(|list| {
             list.iter()
@@ -1548,13 +1625,16 @@ mod tests {
 
     #[test]
     fn command_code_max_height_adapts_to_viewport_and_expansion() {
-        assert!((command_code_max_height(820.0, false, false).0 - 164.0).abs() < 0.1);
-        assert!((command_code_max_height(820.0, false, true).0 - 278.8).abs() < 0.1);
-        assert!((command_code_max_height(1200.0, false, true).0 - 340.0).abs() < 0.1);
-        assert!((command_code_max_height(460.0, false, false).0 - 73.6).abs() < 0.1);
-        assert!((command_code_max_height(460.0, false, true).0 - 156.4).abs() < 0.1);
-        assert!((command_code_max_height(600.0, true, false).0 - 83.2).abs() < 0.1);
-        assert!((command_code_max_height(600.0, true, true).0 - 176.8).abs() < 0.1);
+        assert!((command_code_max_height(820.0, false, false, false).0 - 164.0).abs() < 0.1);
+        assert!((command_code_max_height(820.0, false, true, false).0 - 278.8).abs() < 0.1);
+        assert!((command_code_max_height(1200.0, false, true, false).0 - 340.0).abs() < 0.1);
+        assert!((command_code_max_height(460.0, false, false, false).0 - 73.6).abs() < 0.1);
+        assert!((command_code_max_height(460.0, false, true, false).0 - 156.4).abs() < 0.1);
+        assert!((command_code_max_height(600.0, true, false, false).0 - 83.2).abs() < 0.1);
+        assert!((command_code_max_height(600.0, true, true, false).0 - 176.8).abs() < 0.1);
+        assert!((command_code_max_height(384.0, false, false, true).0 - 32.0).abs() < 0.1);
+        assert!((command_code_max_height(480.0, false, false, true).0 - 48.0).abs() < 0.1);
+        assert!((command_code_max_height(384.0, false, true, true).0 - 115.2).abs() < 0.1);
     }
 
     #[component]

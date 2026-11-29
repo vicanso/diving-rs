@@ -18,6 +18,13 @@ impl UiLang {
         }
     }
 
+    pub fn from_core(lang: Lang) -> Self {
+        match lang {
+            Lang::En => Self::En,
+            Lang::Zh => Self::Zh,
+        }
+    }
+
     pub fn as_storage_str(self) -> &'static str {
         match self {
             Self::En => "en",
@@ -250,6 +257,11 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("tab.treemap", "Treemap", "空间分布"),
     ("tab.findings", "Findings", "分析发现"),
     ("tab.dockerfile", "Dockerfile", "Dockerfile"),
+    ("tab.files_short", "Files", "文件"),
+    ("tab.treemap_short", "Map", "分布"),
+    ("tab.findings_short", "Find", "发现"),
+    ("tab.dockerfile_short", "Docker", "构建"),
+    ("common.quit", "Quit", "退出"),
     ("cmd.show_more", "Show {0} more lines", "展开其余 {0} 行"),
     ("cmd.collapse", "Collapse", "收起"),
     ("cmd.raw", "Raw", "原始"),
@@ -600,6 +612,11 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "status.hints_general",
         "Switch layers on left · Switch tabs above",
         "左侧选择镜像层 · 上方切换工作区标签",
+    ),
+    (
+        "status.hints_tui",
+        "↑↓/j k navigate · Tab focus · / filter · 1-4 tabs · r reverse · Enter open · Esc back · q quit",
+        "↑↓/j k 导航 · Tab 切焦点 · / 过滤 · 1-4 切页 · r 倒序 · Enter 打开 · Esc 返回 · q 退出",
     ),
     ("status.source_registry", "Registry", "远程仓库"),
     ("status.source_file", "Local File", "本地文件"),

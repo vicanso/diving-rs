@@ -15,9 +15,10 @@ use crate::domain::{
 use crate::features::sidebar::APP_SIDEBAR_WIDTH;
 use crate::i18n::{t, tf};
 use crate::ui::{
-    BadgeTone, ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, radius_control,
-    radius_inset, surface_active, theme, treemap_ink, treemap_slot, ui_badge, ui_button,
-    ui_empty_state, ui_file_icon, ui_icon, ui_segmented, ui_spinner, ui_treemap_size_bar,
+    BadgeTone, ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, is_terminal,
+    radius_control, radius_inset, surface_active, theme, treemap_ink, treemap_slot, ui_badge,
+    ui_button, ui_empty_state, ui_file_icon, ui_icon, ui_segmented, ui_spinner,
+    ui_treemap_size_bar,
 };
 
 const MIN_LABEL_W: f32 = 56.0;
@@ -535,17 +536,44 @@ fn step_treemap_table_selection(
     list_ref: &ElementRef,
     delta: isize,
 ) {
+    move_treemap_table_selection(rows, selected_path, state, list_ref, Some(delta), false);
+}
+
+fn jump_treemap_table_selection(
+    rows: Signal<Arc<Vec<TreemapTableRow>>>,
+    selected_path: Signal<Option<String>>,
+    state: &AppState,
+    list_ref: &ElementRef,
+    to_end: bool,
+) {
+    move_treemap_table_selection(rows, selected_path, state, list_ref, None, to_end);
+}
+
+fn move_treemap_table_selection(
+    rows: Signal<Arc<Vec<TreemapTableRow>>>,
+    selected_path: Signal<Option<String>>,
+    state: &AppState,
+    list_ref: &ElementRef,
+    delta: Option<isize>,
+    to_end: bool,
+) {
     rows.with_untracked(|list| {
         if list.is_empty() {
             return;
         }
-        let cur_pos = selected_path
-            .get_untracked()
-            .and_then(|sel| list.iter().position(|row| row.path == sel));
-        let next_pos = match cur_pos {
-            Some(pos) => (pos as isize + delta).clamp(0, (list.len() - 1) as isize) as usize,
-            None if delta >= 0 => 0,
-            None => list.len() - 1,
+        let next_pos = match delta {
+            Some(step) => {
+                let cur_pos = selected_path
+                    .get_untracked()
+                    .and_then(|sel| list.iter().position(|row| row.path == sel));
+                match cur_pos {
+                    Some(pos) => (pos as isize + step).clamp(0, (list.len() - 1) as isize) as usize,
+                    None if step >= 0 => 0,
+                    None => list.len() - 1,
+                }
+            }
+            None if to_end => list.len() - 1,
+            None => 0,
         };
         if let Some(entry) = list.get(next_pos) {
             selected_path.set(Some(entry.path.clone()));
@@ -649,8 +677,25 @@ fn treemap_table_list(
         on_key_with("space", act_opts, move |_| {
             activate_treemap_table_row(rows, selected_path, &space_state, &space_res, None);
         });
+        if is_terminal() {
+            for (key, delta) in [("j", 1_isize), ("k", -1), ("pagedown", 10), ("pageup", -10)] {
+                let s = nav_state.clone();
+                let list = list_ref;
+                on_key_with(key, nav_opts, move |_| {
+                    step_treemap_table_selection(rows, selected_path, &s, &list, delta);
+                });
+            }
+            for (key, to_end) in [("home", false), ("end", true)] {
+                let s = nav_state.clone();
+                let list = list_ref;
+                on_key_with(key, nav_opts, move |_| {
+                    jump_treemap_table_selection(rows, selected_path, &s, &list, to_end);
+                });
+            }
+        }
     });
 
+    let terminal = is_terminal();
     view()
         .flex_1()
         .min_w(px(0.0))
@@ -660,11 +705,11 @@ fn treemap_table_list(
         .child(
             view()
                 .w_full()
-                .h(px(28.0))
+                .h(if terminal { px(16.0) } else { px(28.0) })
                 .flex_row()
                 .items_center()
-                .gap_3()
-                .px_4()
+                .gap(if terminal { px(4.0) } else { px(12.0) })
+                .px(if terminal { px(4.0) } else { px(16.0) })
                 .bg(move || theme().muted)
                 .border_b_1()
                 .border_color(move || theme().border)
@@ -713,11 +758,11 @@ fn treemap_table_list(
 
                     view()
                         .w_full()
-                        .min_h(px(32.0))
+                        .min_h(if terminal { px(16.0) } else { px(32.0) })
                         .flex_row()
                         .items_center()
-                        .gap_3()
-                        .px_4()
+                        .gap(if terminal { px(4.0) } else { px(12.0) })
+                        .px(if terminal { px(4.0) } else { px(16.0) })
                         .border_b_1()
                         .border_color(move || theme().border.opacity(0.45))
                         .role(AccessibilityRole::Button)
@@ -900,7 +945,7 @@ fn treemap_table_list(
             .element_ref(&list_ref)
             .flex_1()
             .min_h(px(0.0))
-            .estimated_item_size(px(32.0))
+            .estimated_item_size(if terminal { px(16.0) } else { px(32.0) })
             .keys(move || {
                 rows.with(|list| list.iter().map(|c| c.path.clone()).collect::<Vec<String>>())
             }),

@@ -9,8 +9,8 @@ use nsh_core::prelude::*;
 use crate::domain::{AppState, format_dockerfile};
 use crate::i18n::{UiLang, t};
 use crate::ui::{
-    BadgeTone, ButtonVariant, IconName, UiSize, font_mono_family, radius_inset, theme, ui_badge,
-    ui_button, ui_code_viewer, ui_empty_state, ui_switch,
+    BadgeTone, ButtonVariant, IconName, UiSize, font_mono_family, is_terminal, radius_inset, theme,
+    ui_badge, ui_button, ui_code_viewer, ui_empty_state, ui_switch,
 };
 
 /// Renders the `Dockerfile` toolbar, image metadata (`ENV` / `LABEL`), and read-only viewer.
@@ -214,7 +214,7 @@ pub fn dockerfile_tab(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl In
             view()
                 .flex_1()
                 .min_h(px(0.0))
-                .p_4()
+                .p(if is_terminal() { px(4.0) } else { px(16.0) })
                 .child(ui_code_viewer(
                     active_content,
                     Some(SharedString::from("Dockerfile")),

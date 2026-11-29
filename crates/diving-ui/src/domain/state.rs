@@ -63,7 +63,7 @@ use crate::domain::model::{
 use crate::domain::service::{
     AnalyzeMessage, AnalyzeTaskHandle, DiffMessage, DiffRunResult, DivingService, ServerInfo,
 };
-use crate::domain::treemap::FsNode;
+use crate::domain::treemap::{FsNode, build_final_tree};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::domain::updater::{
     CURRENT_VERSION, InstallOutcome, UpdateCheck, asset_name, auto_check_disabled_by_env,
@@ -73,6 +73,7 @@ use crate::domain::updater::{
 };
 use crate::i18n::{UiLang, format_user_error, t, tf};
 use crate::ui::animate_layout_fast;
+use crate::ui::is_terminal;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui::ui_confirm_destructive;
 
@@ -521,11 +522,12 @@ impl AppState {
             service.set_api_token(saved_api_token.clone());
         }
 
+        let terminal_mode = is_terminal();
         let compact_viewport = untracked(|| window().width) < px(1080.0);
         let wide_sidebar_pref = Storage::get_item(KEY_APP_SIDEBAR_OPEN)
             .map(|raw| raw != "false")
             .unwrap_or(true);
-        let saved_app_sidebar = if compact_viewport {
+        let saved_app_sidebar = if terminal_mode || compact_viewport {
             false
         } else {
             wide_sidebar_pref
@@ -599,7 +601,7 @@ impl AppState {
             tree_min_size: signal(0),
             tree_compact_paths: signal(true),
             tree_expand_all: signal(false),
-            tree_show_meta_cols: signal(!compact_viewport),
+            tree_show_meta_cols: signal(!terminal_mode && !compact_viewport),
             tree_expanded: signal(HashSet::new()),
             tree_collapsed: signal(HashSet::new()),
             selected_file_path: signal(None),
@@ -623,7 +625,11 @@ impl AppState {
             search_input_ref: element_ref(),
             tree_filter_ref: element_ref(),
             treemap_path: signal(Vec::new()),
-            treemap_mode: signal(TreemapViewMode::Map),
+            treemap_mode: signal(if terminal_mode {
+                TreemapViewMode::Table
+            } else {
+                TreemapViewMode::Map
+            }),
             treemap_hovered: signal(None),
             compare_dialog_open: signal(false),
             compare_base_input: signal(String::new()),
@@ -854,7 +860,7 @@ impl AppState {
                 if compact {
                     sync_state.app_sidebar_open.set(false);
                     sync_state.tree_show_meta_cols.set(false);
-                } else {
+                } else if !is_terminal() {
                     sync_state
                         .app_sidebar_open
                         .set(sync_state.wide_sidebar_pref.get_untracked());
@@ -1031,6 +1037,34 @@ impl AppState {
     pub fn open_gallery(&self) {
         self.close_all_modals();
         self.route.set(AppRoute::Gallery);
+    }
+
+    /// Hydrates an already-analyzed image directly into the Inspector (used by the embedded CLI TUI).
+    pub fn hydrate_preanalyzed(
+        &self,
+        image_ref: String,
+        result: Arc<DockerAnalyzeResult>,
+        lang: UiLang,
+    ) {
+        self.lang.set(lang);
+        self.current_image.set(image_ref.clone());
+        self.image_input.set(image_ref);
+        self.app_sidebar_open.set(false);
+        self.route.set(AppRoute::Inspector);
+        self.active_tab.set(InspectorTab::FileTree);
+        if is_terminal() {
+            self.treemap_mode.set(TreemapViewMode::Table);
+            self.tree_show_meta_cols.set(false);
+        }
+        self.summary.set(Some(SharedRef::new(result.summary())));
+        self.final_tree.set(Some(SharedRef::new(build_final_tree(
+            &result.file_tree_list,
+        ))));
+        self.selected_layer.set(default_selected_layer(
+            &result.layers,
+            self.layer_order.get_untracked(),
+        ));
+        self.result.set(Some(result));
     }
 
     pub fn open_header_search(&self) {

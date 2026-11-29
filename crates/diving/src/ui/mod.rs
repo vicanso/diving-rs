@@ -1,727 +1,325 @@
-use self::files::FileTreeCache;
-use self::image_detail::ImageDetailWidgetOption;
-use self::layers::LayerOrder;
-use crossterm::{
-    cursor::Show,
-    event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-};
-use diving_core::{
-    fill, tr, DockerAnalyzeResult, DockerAnalyzeSummary, FileTreeItem, ImageLayer, Lang,
-    Recommendation, RuntimeCompat,
-};
-use ratatui::{prelude::*, widgets::*};
-use std::collections::HashSet;
-use std::process;
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::sync_channel;
-use std::{error::Error, io};
-
-mod files;
-mod image_detail;
-mod layer_detail;
-mod layers;
-mod util;
-
-static TUI_ACTIVE: AtomicBool = AtomicBool::new(false);
-
-/// Restore terminal raw mode and alternate screen if the TUI is currently active.
-pub fn restore_terminal() {
-    if TUI_ACTIVE.swap(false, Ordering::SeqCst) {
-        let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
-    }
-}
-
-struct TerminalGuard;
-
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        restore_terminal();
-    }
-}
-
-#[derive(Default, Debug)]
-struct WidgetState {
-    name: String,
-    arch: String,
-    os: String,
-    active_list: Vec<&'static str>,
-    active: &'static str,
-    selected_layer: usize,
-    layer_order: LayerOrder,
-    layers_state: TableState,
-    layers_page: usize,
-    size: u64,
-    total_size: u64,
-    layers: Vec<ImageLayer>,
-    file_tree_list: Vec<Vec<FileTreeItem>>,
-    files_state: ListState,
-    files_page: usize,
-    file_count: usize,
-    file_tree_mode: u8,
-    search_active: bool,
-    search_query: String,
-    collapsed_dirs: HashSet<(usize, String)>,
-    collapsed_version: u64,
-    file_tree_cache: FileTreeCache,
-    image_detail_scroll: u16,
-    image_detail_max_scroll: u16,
-    image_detail_page: u16,
-    summary: DockerAnalyzeSummary,
-    stale_as_of: Option<String>,
-    recommendations: Vec<Recommendation>,
-    base_os: String,
-    runtime_compat: RuntimeCompat,
-    lang: Lang,
-}
-
-const LAYERS_WIDGET: &str = "layers";
-const IMAGE_DETAIL_WIDGET: &str = "image_detail";
-const FILES_WIDGET: &str = "files";
-
-impl WidgetState {
-    fn cycle_widget(&mut self, delta: isize) {
-        if self.active_list.is_empty() {
-            return;
-        }
-        let len = self.active_list.len() as isize;
-        let found = self
-            .active_list
-            .iter()
-            .position(|&x| x == self.active)
-            .unwrap_or(0) as isize;
-        let next = (found + delta).rem_euclid(len) as usize;
-        self.active = self.active_list[next];
-        if self.is_files_widget_active() {
-            if self.files_state.selected().is_none() && self.file_count > 0 {
-                self.files_state.select(Some(0));
-            }
-        } else {
-            self.files_state.select(None);
-        }
-    }
-
-    fn next_widget(&mut self) {
-        self.cycle_widget(1);
-    }
-
-    fn prev_widget(&mut self) {
-        self.cycle_widget(-1);
-    }
-
-    fn is_layers_widget_active(&self) -> bool {
-        self.active == LAYERS_WIDGET
-    }
-
-    fn is_image_detail_widget_active(&self) -> bool {
-        self.active == IMAGE_DETAIL_WIDGET
-    }
-
-    fn is_files_widget_active(&self) -> bool {
-        self.active == FILES_WIDGET
-    }
-
-    fn select_file(&mut self, offset: i64) {
-        if self.file_count == 0 {
-            self.files_state.select(None);
-            return;
-        }
-        let cur = self.files_state.selected().unwrap_or(0) as i64;
-        let max_idx = (self.file_count - 1) as i64;
-        let next = (cur + offset).clamp(0, max_idx) as usize;
-        self.files_state.select(Some(next));
-    }
-
-    fn visual_row_of_layer(&self, layer_idx: usize) -> usize {
-        let len = self.layers.len();
-        if len == 0 {
-            return 0;
-        }
-        let clamped = layer_idx.min(len - 1);
-        match self.layer_order {
-            LayerOrder::Desc => len - 1 - clamped,
-            LayerOrder::Asc => clamped,
-        }
-    }
-
-    fn layer_of_visual_row(&self, row_idx: usize) -> usize {
-        let len = self.layers.len();
-        if len == 0 {
-            return 0;
-        }
-        let clamped = row_idx.min(len - 1);
-        match self.layer_order {
-            LayerOrder::Desc => len - 1 - clamped,
-            LayerOrder::Asc => clamped,
-        }
-    }
-
-    fn select_layer_by(&mut self, offset: i64) {
-        let max_idx = self.layers.len().saturating_sub(1) as i64;
-        let cur_row = self.visual_row_of_layer(self.selected_layer) as i64;
-        let next_row = (cur_row + offset).clamp(0, max_idx) as usize;
-        let next = self.layer_of_visual_row(next_row);
-        if next != self.selected_layer {
-            self.selected_layer = next;
-            self.files_state.select(None);
-        }
-    }
-
-    fn move_selection(&mut self, delta: i64) {
-        if self.is_files_widget_active() {
-            self.select_file(delta);
-        } else if self.is_layers_widget_active() {
-            self.select_layer_by(delta);
-        } else if self.is_image_detail_widget_active() {
-            let next = (self.image_detail_scroll as i64 + delta)
-                .clamp(0, self.image_detail_max_scroll as i64);
-            self.image_detail_scroll = next as u16;
-        }
-    }
-
-    fn page_step(&self) -> i64 {
-        if self.is_files_widget_active() {
-            self.files_page.max(1) as i64
-        } else if self.is_layers_widget_active() {
-            self.layers_page.max(1) as i64
-        } else if self.is_image_detail_widget_active() {
-            self.image_detail_page.max(1) as i64
-        } else {
-            1
-        }
-    }
-
-    fn select_first(&mut self) {
-        if self.is_files_widget_active() {
-            if self.file_count > 0 {
-                self.files_state.select(Some(0));
-            }
-        } else if self.is_layers_widget_active() {
-            let first = self.layer_of_visual_row(0);
-            if self.selected_layer != first {
-                self.selected_layer = first;
-                self.files_state.select(None);
-            }
-        } else if self.is_image_detail_widget_active() {
-            self.image_detail_scroll = 0;
-        }
-    }
-
-    fn select_last(&mut self) {
-        if self.is_files_widget_active() {
-            if self.file_count > 0 {
-                self.files_state.select(Some(self.file_count - 1));
-            }
-        } else if self.is_layers_widget_active() {
-            let last_row = self.layers.len().saturating_sub(1);
-            let last = self.layer_of_visual_row(last_row);
-            if self.selected_layer != last {
-                self.selected_layer = last;
-                self.files_state.select(None);
-            }
-        } else if self.is_image_detail_widget_active() {
-            self.image_detail_scroll = self.image_detail_max_scroll;
-        }
-    }
-
-    fn toggle_selected_dir(&mut self) {
-        if !self.is_files_widget_active() {
-            return;
-        }
-        let Some(idx) = self.files_state.selected() else {
-            return;
-        };
-        let Some(row) = self.file_tree_cache.rows.get(idx) else {
-            return;
-        };
-        if !row.is_dir {
-            return;
-        }
-        let key = (self.selected_layer, row.full_path.clone());
-        if !self.collapsed_dirs.remove(&key) {
-            self.collapsed_dirs.insert(key);
-        }
-        self.collapsed_version = self.collapsed_version.wrapping_add(1);
-    }
-
-    fn change_file_tree_mode(&mut self, mode: u8) {
-        self.file_tree_mode = mode;
-        if self.is_files_widget_active() {
-            self.files_state.select(Some(0));
-        }
-    }
-}
-
-pub fn run_app(result: DockerAnalyzeResult, lang: Lang) -> Result<(), Box<dyn Error>> {
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    TUI_ACTIVE.store(true, Ordering::SeqCst);
-    let _guard = TerminalGuard;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-
-    let hidden = AtomicBool::default();
-
-    let summary = result.summary();
-    let layer_order = LayerOrder::default();
-    let initial_layer = result
-        .layers
-        .iter()
-        .rposition(|l| !l.empty)
-        .unwrap_or_else(|| result.layers.len().saturating_sub(1));
-    let initial_row = if result.layers.is_empty() {
-        0
-    } else {
-        result.layers.len() - 1 - initial_layer
-    };
-    let mut layers_state = TableState::default();
-    if !result.layers.is_empty() {
-        layers_state.select(Some(initial_row));
-    }
-    let mut state = WidgetState {
-        name: result.name,
-        arch: result.arch,
-        os: result.os,
-        layers: result.layers,
-        selected_layer: initial_layer,
-        layer_order,
-        layers_state,
-        layers_page: 5,
-        file_tree_list: result.file_tree_list,
-        files_page: 10,
-        image_detail_page: 5,
-        size: result.size,
-        total_size: result.total_size,
-        recommendations: result.recommendations,
-        base_os: result.base_os,
-        runtime_compat: result.runtime_compat,
-        stale_as_of: result.stale_as_of,
-        lang,
-        active_list: vec![LAYERS_WIDGET, IMAGE_DETAIL_WIDGET, FILES_WIDGET],
-        active: LAYERS_WIDGET,
-        summary,
-        ..Default::default()
-    };
-    let (tx, rx) = sync_channel::<bool>(1);
+#[cfg(feature = "tui")]
+mod terminal_tui {
+    use std::env;
+    use std::error::Error;
+    use std::io;
     #[cfg(not(windows))]
-    let signal = Some(unsafe {
-        signal_hook_registry::register(signal_hook::consts::SIGCONT, move || {
-            let _ = tx.try_send(true);
-        })
-    }?);
-    #[cfg(windows)]
-    let signal = None;
+    use std::process::{self, Command};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[cfg(not(windows))]
+    use std::sync::mpsc::{sync_channel, Receiver};
 
-    loop {
-        if hidden.load(Ordering::Relaxed) {
-            if rx.recv().is_err() {
-                break;
-            }
-            enable_raw_mode()?;
-            execute!(terminal.backend_mut(), EnterAlternateScreen)?;
-            TUI_ACTIVE.store(true, Ordering::SeqCst);
-            terminal.hide_cursor()?;
-            hidden.store(false, Ordering::Relaxed);
-            terminal.clear()?;
-        }
-        terminal.draw(|f| draw_widgets(f, &mut state))?;
+    use crossterm::cursor::Show;
+    use crossterm::event::{
+        self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+        EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers, MediaKeyCode, ModifierKeyCode, MouseButton as CtMouseButton, MouseEvent,
+        MouseEventKind,
+    };
+    use crossterm::execute;
+    use crossterm::terminal::{
+        disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    };
+    #[cfg(not(windows))]
+    use crossterm::terminal::{Clear, ClearType};
+    use diving_ui::{tui_root, TuiLaunch};
+    use nsh_platform_tui::{
+        run_app as run_nsh_tui, App, AppOptions, AppView, ColorDepth, Graphics, Input, Limits,
+        Modifiers, MouseButton, MouseInput, MouseKind, RunEvent, TerminalCapabilities,
+    };
+    use ratatui_core::terminal::Terminal;
+    use ratatui_crossterm::CrosstermBackend;
+    #[cfg(not(windows))]
+    use signal_hook::consts::SIGCONT;
+    #[cfg(not(windows))]
+    use signal_hook_registry::{register, unregister};
 
-        if let Event::Key(key) = event::read()? {
-            match handle_key_event(&mut state, key) {
-                KeyAction::Quit => break,
-                KeyAction::Suspend => {
-                    hidden.store(true, Ordering::Relaxed);
-                    restore_terminal();
+    static TUI_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-                    let mut kill = Command::new("kill")
-                        .args(["-s", "STOP", &process::id().to_string()])
-                        .spawn()?;
-                    kill.wait()?;
-                }
-                KeyAction::Continue => {}
-            }
+    struct TerminalGuard;
+
+    impl Drop for TerminalGuard {
+        fn drop(&mut self) {
+            restore_terminal();
         }
     }
 
-    restore_terminal();
-    if let Some(value) = signal {
-        signal_hook_registry::unregister(value);
-    }
-    Ok(())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyAction {
-    Continue,
-    Quit,
-    Suspend,
-}
-
-fn handle_key_event(state: &mut WidgetState, key: KeyEvent) -> KeyAction {
-    if state.search_active {
-        match key.code {
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return KeyAction::Quit;
-            }
-            KeyCode::Esc => {
-                state.search_query.clear();
-                state.search_active = false;
-                if state.is_files_widget_active() {
-                    state.files_state.select(Some(0));
-                }
-            }
-            KeyCode::Enter => {
-                state.search_active = false;
-            }
-            KeyCode::Backspace => {
-                state.search_query.pop();
-                if state.is_files_widget_active() {
-                    state.files_state.select(Some(0));
-                }
-            }
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                state.search_query.push(c);
-                if state.is_files_widget_active() {
-                    state.files_state.select(Some(0));
-                }
-            }
-            _ => {}
-        }
-        return KeyAction::Continue;
+    fn enter_terminal() -> io::Result<()> {
+        enable_raw_mode()?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste,
+            EnableFocusChange
+        )?;
+        TUI_ACTIVE.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
-    match key.code {
-        KeyCode::Char('z') if cfg!(unix) && key.modifiers.contains(KeyModifiers::CONTROL) => {
-            return KeyAction::Suspend;
+    /// Restores terminal raw mode, alternate screen, mouse capture, and cursor if active.
+    pub fn restore_terminal() {
+        if TUI_ACTIVE.swap(false, Ordering::SeqCst) {
+            let _ = disable_raw_mode();
+            let _ = execute!(
+                io::stdout(),
+                DisableFocusChange,
+                DisableBracketedPaste,
+                DisableMouseCapture,
+                LeaveAlternateScreen,
+                Show
+            );
         }
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            return KeyAction::Quit;
-        }
-        KeyCode::Char('q') => return KeyAction::Quit,
-        KeyCode::Tab | KeyCode::Right => state.next_widget(),
-        KeyCode::Left => state.prev_widget(),
-        KeyCode::Down | KeyCode::Char('j') => state.move_selection(1),
-        KeyCode::Up | KeyCode::Char('k') => state.move_selection(-1),
-        KeyCode::PageDown => state.move_selection(state.page_step()),
-        KeyCode::PageUp => state.move_selection(-state.page_step()),
-        KeyCode::Home => state.select_first(),
-        KeyCode::End => state.select_last(),
-        KeyCode::Enter | KeyCode::Char(' ') => state.toggle_selected_dir(),
-        KeyCode::Char('/') => {
-            state.active = FILES_WIDGET;
-            state.search_active = true;
-            if state.files_state.selected().is_none() && state.file_count > 0 {
-                state.files_state.select(Some(0));
-            }
-        }
-        KeyCode::Char('0') => state.change_file_tree_mode(0),
-        KeyCode::Char('1') => state.change_file_tree_mode(1),
-        KeyCode::Char('2') => state.change_file_tree_mode(2),
-        KeyCode::Char('r') => state.layer_order = state.layer_order.toggle(),
-        KeyCode::Esc => {
-            if !state.search_query.is_empty() {
-                state.search_query.clear();
-            } else {
-                state.change_file_tree_mode(0);
-            }
-        }
-        _ => {}
     }
-    KeyAction::Continue
-}
 
-fn draw_widgets(f: &mut Frame, state: &mut WidgetState) {
-    state.selected_layer = state
-        .selected_layer
-        .min(state.layers.len().saturating_sub(1));
-    state.layers_state.select(if state.layers.is_empty() {
-        None
-    } else {
-        Some(state.visual_row_of_layer(state.selected_layer))
-    });
+    fn detect_color_depth() -> ColorDepth {
+        if env::var_os("NO_COLOR").is_some_and(|val| !val.is_empty()) {
+            return ColorDepth::Monochrome;
+        }
+        if let Ok(colorterm) = env::var("COLORTERM") {
+            let lower = colorterm.to_ascii_lowercase();
+            if lower.contains("truecolor") || lower.contains("24bit") {
+                return ColorDepth::TrueColor;
+            }
+        }
+        if let Ok(term) = env::var("TERM") {
+            if term.to_ascii_lowercase().contains("256color") {
+                return ColorDepth::Ansi256;
+            }
+        }
+        ColorDepth::TrueColor
+    }
 
-    let root_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Fill(1), Constraint::Length(1)])
-        .split(f.area());
-    let chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)].as_ref())
-        .split(root_chunks[0]);
+    fn build_app_options() -> AppOptions {
+        let mut capabilities = TerminalCapabilities::default();
+        capabilities.colors = detect_color_depth();
+        capabilities.graphics = Graphics::Blocks;
 
-    let left_height = chunks[0].height;
-    let min_image_detail = 8u16.min(left_height / 2);
-    let fallback_layer = ImageLayer::default();
-    let layer = state
-        .layers
-        .get(state.selected_layer)
-        .unwrap_or(&fallback_layer);
-    let max_detail_height = left_height.saturating_sub(min_image_detail + 4).clamp(4, 8);
-    let detail_widget = layer_detail::new_layer_detail_widget(
-        layer,
-        layer_detail::DetailWidgetOption {
-            width: chunks[0].width,
-            max_height: max_detail_height,
-            lang: state.lang,
-        },
-    );
-    let max_layers_height = left_height
-        .saturating_sub(detail_widget.height + min_image_detail)
-        .clamp(4, 14);
-    let layers_widget = layers::new_layers_widget(
-        &state.layers,
-        layers::LayersWidgetOption {
-            is_active: state.is_layers_widget_active(),
-            lang: state.lang,
-            max_height: max_layers_height,
-            order: state.layer_order,
-        },
-    );
+        let mut options = AppOptions::default();
+        options.limits = Limits::standalone();
+        options.capabilities = capabilities;
+        options
+    }
 
-    let left_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints(
-            [
-                Constraint::Length(layers_widget.height),
-                Constraint::Length(detail_widget.height),
-                Constraint::Fill(1),
-            ]
-            .as_ref(),
+    fn convert_modifiers(mods: KeyModifiers) -> Modifiers {
+        Modifiers {
+            ctrl: mods.contains(KeyModifiers::CONTROL),
+            alt: mods.contains(KeyModifiers::ALT),
+            shift: mods.contains(KeyModifiers::SHIFT),
+            cmd: mods.contains(KeyModifiers::SUPER),
+            alt_graph: false,
+        }
+    }
+
+    fn convert_mouse_button(button: CtMouseButton) -> MouseButton {
+        match button {
+            CtMouseButton::Left => MouseButton::Left,
+            CtMouseButton::Right => MouseButton::Right,
+            CtMouseButton::Middle => MouseButton::Middle,
+        }
+    }
+
+    fn convert_mouse_event(mouse: MouseEvent) -> MouseInput {
+        let mut input = MouseInput::default();
+        input.column = mouse.column;
+        input.row = mouse.row;
+        input.modifiers = convert_modifiers(mouse.modifiers);
+        input.kind = match mouse.kind {
+            MouseEventKind::Down(button) => MouseKind::Down(convert_mouse_button(button)),
+            MouseEventKind::Up(button) => MouseKind::Up(convert_mouse_button(button)),
+            MouseEventKind::Moved | MouseEventKind::Drag(_) => MouseKind::Move,
+            MouseEventKind::ScrollUp => MouseKind::Wheel { x: 0, y: -1 },
+            MouseEventKind::ScrollDown => MouseKind::Wheel { x: 0, y: 1 },
+            MouseEventKind::ScrollLeft => MouseKind::Wheel { x: -1, y: 0 },
+            MouseEventKind::ScrollRight => MouseKind::Wheel { x: 1, y: 0 },
+        };
+        input
+    }
+
+    fn key_name(code: KeyCode) -> String {
+        match code {
+            KeyCode::Char(c) => c.to_string(),
+            KeyCode::Enter => "Enter".into(),
+            KeyCode::Esc => "Escape".into(),
+            KeyCode::Tab | KeyCode::BackTab => "Tab".into(),
+            KeyCode::Backspace => "Backspace".into(),
+            KeyCode::Delete => "Delete".into(),
+            KeyCode::Insert => "Insert".into(),
+            KeyCode::Home => "Home".into(),
+            KeyCode::End => "End".into(),
+            KeyCode::PageUp => "PageUp".into(),
+            KeyCode::PageDown => "PageDown".into(),
+            KeyCode::Left => "ArrowLeft".into(),
+            KeyCode::Right => "ArrowRight".into(),
+            KeyCode::Up => "ArrowUp".into(),
+            KeyCode::Down => "ArrowDown".into(),
+            KeyCode::F(number) => format!("F{number}"),
+            KeyCode::CapsLock => "CapsLock".into(),
+            KeyCode::ScrollLock => "ScrollLock".into(),
+            KeyCode::NumLock => "NumLock".into(),
+            KeyCode::PrintScreen => "PrintScreen".into(),
+            KeyCode::Pause => "Pause".into(),
+            KeyCode::Menu => "ContextMenu".into(),
+            KeyCode::Media(media) => match media {
+                MediaKeyCode::Play => "MediaPlay",
+                MediaKeyCode::Pause => "MediaPause",
+                MediaKeyCode::PlayPause => "MediaPlayPause",
+                MediaKeyCode::Reverse => "MediaReverse",
+                MediaKeyCode::Stop => "MediaStop",
+                MediaKeyCode::FastForward => "MediaFastForward",
+                MediaKeyCode::Rewind => "MediaRewind",
+                MediaKeyCode::TrackNext => "MediaTrackNext",
+                MediaKeyCode::TrackPrevious => "MediaTrackPrevious",
+                MediaKeyCode::Record => "MediaRecord",
+                MediaKeyCode::LowerVolume => "AudioVolumeDown",
+                MediaKeyCode::RaiseVolume => "AudioVolumeUp",
+                MediaKeyCode::MuteVolume => "AudioVolumeMute",
+            }
+            .into(),
+            KeyCode::Modifier(modifier) => match modifier {
+                ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift => "Shift",
+                ModifierKeyCode::LeftControl | ModifierKeyCode::RightControl => "Control",
+                ModifierKeyCode::LeftAlt | ModifierKeyCode::RightAlt => "Alt",
+                ModifierKeyCode::LeftSuper
+                | ModifierKeyCode::RightSuper
+                | ModifierKeyCode::LeftMeta
+                | ModifierKeyCode::RightMeta => "Meta",
+                ModifierKeyCode::LeftHyper | ModifierKeyCode::RightHyper => "Hyper",
+                ModifierKeyCode::IsoLevel3Shift | ModifierKeyCode::IsoLevel5Shift => "AltGraph",
+            }
+            .into(),
+            KeyCode::Null | KeyCode::KeypadBegin => "Unidentified".into(),
+        }
+    }
+
+    fn convert_key_event(key: KeyEvent) -> RunEvent {
+        let name = key_name(key.code);
+        let mut modifiers = convert_modifiers(key.modifiers);
+        if key.code == KeyCode::BackTab {
+            modifiers.shift = true;
+        }
+        if key.kind == KeyEventKind::Repeat {
+            RunEvent::Input(Input::KeyRepeat {
+                key: name,
+                modifiers,
+            })
+        } else {
+            RunEvent::Input(Input::Key {
+                key: name,
+                modifiers,
+                release: key.kind == KeyEventKind::Release,
+            })
+        }
+    }
+
+    fn convert_event(event: Event) -> RunEvent {
+        match event {
+            Event::Resize(..) => RunEvent::Redraw,
+            Event::FocusGained => RunEvent::Input(Input::Focus(true)),
+            Event::FocusLost => RunEvent::Input(Input::Focus(false)),
+            Event::Paste(text) => RunEvent::Input(Input::Paste(text)),
+            Event::Mouse(mouse) => RunEvent::Input(Input::Mouse(convert_mouse_event(mouse))),
+            Event::Key(key) => convert_key_event(key),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn is_suspend_key(event: &Event) -> bool {
+        matches!(
+            event,
+            Event::Key(KeyEvent {
+                code: KeyCode::Char('z'),
+                modifiers,
+                kind: KeyEventKind::Press,
+                ..
+            }) if modifiers.contains(KeyModifiers::CONTROL)
         )
-        .split(chunks[0]);
-    state.layers_page = left_chunks[0].height.saturating_sub(4).max(1) as usize;
+    }
 
-    let image_detail_widget = image_detail::new_image_detail_widget(ImageDetailWidgetOption {
-        is_active: state.is_image_detail_widget_active(),
-        width: left_chunks[2].width,
-        name: &state.name,
-        arch: &state.arch,
-        os: &state.os,
-        total_size: state.total_size,
-        size: state.size,
-        summary: &state.summary,
-        recommendations: &state.recommendations,
-        base_os: &state.base_os,
-        runtime_compat: &state.runtime_compat,
-        stale_as_of: state.stale_as_of.as_deref(),
-        lang: state.lang,
-    });
-    let visible_detail_lines = left_chunks[2].height.saturating_sub(2).max(1);
-    state.image_detail_page = visible_detail_lines;
-    state.image_detail_max_scroll = image_detail_widget
-        .content_lines
-        .saturating_sub(visible_detail_lines);
-    state.image_detail_scroll = state.image_detail_scroll.min(state.image_detail_max_scroll);
+    #[cfg(not(windows))]
+    fn suspend_and_resume(sigcont_rx: &Receiver<bool>) -> io::Result<bool> {
+        restore_terminal();
+        let mut child = Command::new("kill")
+            .args(["-s", "STOP", &process::id().to_string()])
+            .spawn()?;
+        child.wait()?;
+        if sigcont_rx.recv().is_err() {
+            return Ok(false);
+        }
+        enter_terminal()?;
+        execute!(io::stdout(), Clear(ClearType::All))?;
+        Ok(true)
+    }
 
-    f.render_stateful_widget(
-        layers_widget.widget,
-        left_chunks[0],
-        &mut state.layers_state,
-    );
-    f.render_widget(detail_widget.widget, left_chunks[1]);
-    f.render_widget(
-        image_detail_widget
-            .widget
-            .scroll((state.image_detail_scroll, 0)),
-        left_chunks[2],
-    );
+    /// Launches the interactive Native Shell TUI for a pre-analyzed container image.
+    pub fn run_app(launch: TuiLaunch) -> Result<(), Box<dyn Error>> {
+        #[cfg(not(windows))]
+        let (tx, rx) = sync_channel::<bool>(1);
+        #[cfg(not(windows))]
+        let signal = {
+            // SAFETY: Closure only pushes a marker over a lock-free bounded channel.
+            let id = unsafe {
+                register(SIGCONT, move || {
+                    let _ = tx.try_send(true);
+                })
+            }?;
+            Some(id)
+        };
 
-    state
-        .file_tree_cache
-        .ensure_built(files::FileTreeCacheQuery {
-            file_tree_list: &state.file_tree_list,
-            selected_layer: state.selected_layer,
-            mode: state.file_tree_mode,
-            keyword: &state.search_query,
-            collapsed: &state.collapsed_dirs,
-            collapsed_version: state.collapsed_version,
-            lang: state.lang,
+        enter_terminal()?;
+        let _guard = TerminalGuard;
+
+        let backend = CrosstermBackend::new(io::stdout());
+        let mut terminal = Terminal::new(backend)?;
+        let mut view = AppView::new(build_app_options());
+
+        // Prime initial viewport bounds so Frame 1 lays out to the active terminal grid.
+        terminal.draw(|frame| view.render(frame, frame.area()))?;
+        view.load(App::Rust(tui_root(launch)))?;
+
+        let result = run_nsh_tui(&mut terminal, &mut view, |timeout| {
+            if !event::poll(timeout)? {
+                return Ok(RunEvent::Idle);
+            }
+            let ev = event::read()?;
+            #[cfg(not(windows))]
+            if is_suspend_key(&ev) {
+                return if suspend_and_resume(&rx)? {
+                    Ok(RunEvent::Redraw)
+                } else {
+                    Ok(RunEvent::Exit)
+                };
+            }
+            Ok(convert_event(ev))
         });
-    let files_widget = files::new_files_widget(
-        &state.file_tree_cache,
-        files::FilesWidgetOption {
-            is_active: state.is_files_widget_active(),
-            area: chunks[1],
-            mode: state.file_tree_mode,
-            keyword: &state.search_query,
-            lang: state.lang,
-        },
-    );
-    state.file_count = files_widget.file_count;
-    state.files_page = files_widget.files_area.height.saturating_sub(1).max(1) as usize;
-    if state.file_count == 0 {
-        state.files_state.select(None);
-    } else if let Some(sel) = state.files_state.selected() {
-        if sel >= state.file_count {
-            state.files_state.select(Some(state.file_count - 1));
+
+        restore_terminal();
+        #[cfg(not(windows))]
+        if let Some(id) = signal {
+            unregister(id);
         }
-    }
-    f.render_widget(files_widget.block, files_widget.block_area);
-    f.render_widget(files_widget.content, files_widget.content_area);
-    f.render_stateful_widget(
-        files_widget.files,
-        files_widget.files_area,
-        &mut state.files_state,
-    );
-
-    let footer_text = if state.search_active {
-        fill(tr(state.lang, "tui.footer.search"), &[&state.search_query])
-    } else {
-        tr(state.lang, "tui.footer.hints").to_string()
-    };
-    let footer_style = if state.search_active {
-        Style::default().add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().add_modifier(Modifier::DIM)
-    };
-    f.render_widget(
-        Paragraph::new(footer_text).style(footer_style),
-        root_chunks[1],
-    );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ratatui::backend::TestBackend;
-
-    #[test]
-    fn zero_layer_image_renders_without_panic_and_bounds_navigation() {
-        let mut state = WidgetState {
-            name: "empty:latest".to_string(),
-            active_list: vec![LAYERS_WIDGET, IMAGE_DETAIL_WIDGET, FILES_WIDGET],
-            active: LAYERS_WIDGET,
-            lang: Lang::En,
-            ..Default::default()
-        };
-        state.move_selection(1);
-        state.move_selection(-1);
-        state.next_widget();
-        state.next_widget();
-        state.move_selection(1);
-        state.prev_widget();
-        state.prev_widget();
-        assert_eq!(state.selected_layer, 0);
-
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        terminal.draw(|f| draw_widgets(f, &mut state)).unwrap();
-        let buf = terminal.backend().buffer().clone();
-        let text: String = (0..buf.area.height)
-            .map(|y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text.contains("(no layers)"), "{text}");
-        assert!(text.contains("Image name: empty:latest"), "{text}");
+        result?;
+        Ok(())
     }
 
-    #[test]
-    fn many_layers_on_80x24_keep_image_details_visible() {
-        let layers: Vec<ImageLayer> = (0..18)
-            .map(|i| ImageLayer {
-                cmd: format!("RUN step {i}"),
-                size: 1024,
-                ..Default::default()
-            })
-            .collect();
-        let file_tree_list = vec![vec![]; layers.len()];
-        let mut state = WidgetState {
-            name: "many:latest".to_string(),
-            layers,
-            file_tree_list,
-            active_list: vec![LAYERS_WIDGET, IMAGE_DETAIL_WIDGET, FILES_WIDGET],
-            active: LAYERS_WIDGET,
-            lang: Lang::En,
-            ..Default::default()
-        };
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        terminal.draw(|f| draw_widgets(f, &mut state)).unwrap();
-        let buf = terminal.backend().buffer().clone();
-        let text: String = (0..buf.area.height)
-            .map(|y| {
-                (0..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text.contains("Image Details"), "{text}");
-        assert!(text.contains("Image name: many:latest"), "{text}");
-        assert!(text.contains("Image efficiency score:"), "{text}");
-    }
+    #[cfg(test)]
+    mod tests {
+        use std::path::PathBuf;
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::{Duration, Instant};
 
-    #[test]
-    fn keybindings_filter_fold_scroll_and_render_footer_hints() {
-        use diving_core::Op;
-
-        let layer0_tree = vec![FileTreeItem {
-            name: "etc".into(),
-            size: 300,
-            children: vec![
-                FileTreeItem {
-                    name: "alpha.conf".into(),
-                    mode: "-rw-r--r--".into(),
-                    size: 100,
-                    op: Op::Modified,
-                    ..Default::default()
-                },
-                FileTreeItem {
-                    name: "beta.txt".into(),
-                    mode: "-rw-r--r--".into(),
-                    size: 200,
-                    op: Op::None,
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        }];
-        let mut recs = Vec::new();
-        for i in 0..8 {
-            recs.push(Recommendation {
-                id: format!("r{i}"),
-                category: "size".into(),
-                severity: "medium".into(),
-                title: format!("Recommendation item number {i} for scroll testing"),
-                ..Default::default()
-            });
-        }
-        let mut state = WidgetState {
-            name: "ux:latest".into(),
-            layers: vec![
-                ImageLayer {
-                    cmd: "RUN layer 0".into(),
-                    size: 100,
-                    ..Default::default()
-                },
-                ImageLayer {
-                    cmd: "RUN layer 1".into(),
-                    size: 200,
-                    ..Default::default()
-                },
-            ],
-            file_tree_list: vec![layer0_tree, vec![]],
-            recommendations: recs,
-            active_list: vec![LAYERS_WIDGET, IMAGE_DETAIL_WIDGET, FILES_WIDGET],
-            active: LAYERS_WIDGET,
-            selected_layer: 1,
-            lang: Lang::En,
-            ..Default::default()
+        use diving_core::{
+            Analyzer, DockerAnalyzeResult, FileTreeItem, ImageLayer, Lang, Op, Recommendation,
+            RuntimeCompat,
         };
-        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        let draw_text = |term: &mut Terminal<TestBackend>, state: &mut WidgetState| -> String {
-            term.draw(|f| draw_widgets(f, state)).unwrap();
-            let buf = term.backend().buffer().clone();
+        use ratatui_core::backend::TestBackend;
+        use tempfile::TempDir;
+
+        use super::*;
+
+        fn buffer_text(terminal: &Terminal<TestBackend>) -> String {
+            let buf = terminal.backend().buffer();
             (0..buf.area.height)
                 .map(|y| {
                     (0..buf.area.width)
@@ -730,70 +328,248 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
-        };
-
-        // Hint bar shown on initial draw; `j`/`End`/`Home` navigate layers in Desc order (`1` on top).
-        let initial = draw_text(&mut term, &mut state);
-        assert!(initial.contains("q Quit"), "{initial}");
-        assert!(initial.contains("r Order"), "{initial}");
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Char('j')));
-        assert_eq!(state.selected_layer, 0);
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Home));
-        assert_eq!(state.selected_layer, 1);
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::End));
-        assert_eq!(state.selected_layer, 0);
-
-        // `r` toggles to Asc order (`0` on top), reversing visual stepping cleanly.
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Char('r')));
-        assert_eq!(state.layer_order, LayerOrder::Asc);
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Char('j')));
-        assert_eq!(state.selected_layer, 1);
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Home));
-        assert_eq!(state.selected_layer, 0);
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::End));
-        assert_eq!(state.selected_layer, 1);
-
-        // Toggle back to Desc and jump to bottom (`0`) before searching its file tree.
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Char('r')));
-        assert_eq!(state.layer_order, LayerOrder::Desc);
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::End));
-        assert_eq!(state.selected_layer, 0);
-
-        // Tab to Image Details and verify scroll advances/returns cleanly.
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Tab));
-        assert!(state.is_image_detail_widget_active());
-        let _ = draw_text(&mut term, &mut state);
-        assert!(state.image_detail_max_scroll > 0);
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::PageDown));
-        assert!(state.image_detail_scroll > 0);
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Home));
-        assert_eq!(state.image_detail_scroll, 0);
-
-        // `/` activates Files search mode, filters rows, `Enter` keeps filter, `Esc` clears.
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Char('/')));
-        assert!(state.is_files_widget_active());
-        assert!(state.search_active);
-        for ch in "alpha".chars() {
-            handle_key_event(&mut state, KeyEvent::from(KeyCode::Char(ch)));
         }
-        let filtered = draw_text(&mut term, &mut state);
-        assert!(filtered.contains("Filter: /alpha_"), "{filtered}");
-        assert_eq!(state.file_count, 2); // `etc` + `alpha.conf`
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Enter));
-        assert!(!state.search_active);
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Esc));
-        let _ = draw_text(&mut term, &mut state);
-        assert_eq!(state.file_count, 3); // `etc`, `alpha.conf`, `beta.txt`
 
-        // `Enter` collapses directory `etc` down to 1 row, `Space` re-expands.
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Home));
-        assert_eq!(state.files_state.selected(), Some(0));
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Enter));
-        let collapsed = draw_text(&mut term, &mut state);
-        assert_eq!(state.file_count, 1);
-        assert!(collapsed.contains("▸ etc"), "{collapsed}");
-        handle_key_event(&mut state, KeyEvent::from(KeyCode::Char(' ')));
-        let _ = draw_text(&mut term, &mut state);
-        assert_eq!(state.file_count, 3);
+        fn start_test_view(
+            launch: TuiLaunch,
+            cols: u16,
+            rows: u16,
+            data_dir: PathBuf,
+        ) -> (Terminal<TestBackend>, AppView) {
+            let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
+            let mut options = build_app_options();
+            options.data_dir = Some(data_dir);
+            let mut view = AppView::new(options);
+            terminal
+                .draw(|frame| view.render(frame, frame.area()))
+                .unwrap();
+            view.load(App::Rust(tui_root(launch))).unwrap();
+            (terminal, view)
+        }
+
+        fn pump_until(
+            terminal: &mut Terminal<TestBackend>,
+            view: &mut AppView,
+            predicate: impl Fn(&AppView, &str) -> bool,
+        ) -> String {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut last = String::new();
+            while Instant::now() < deadline {
+                view.draw_terminal(terminal).unwrap();
+                last = buffer_text(terminal);
+                if predicate(view, &last) {
+                    return last;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+            last
+        }
+
+        fn send_key(view: &mut AppView, key: &str) {
+            view.handle(Input::Key {
+                key: key.to_owned(),
+                modifiers: Modifiers::default(),
+                release: false,
+            });
+        }
+
+        fn sample_analyzer() -> Analyzer {
+            Analyzer::builder()
+                .build()
+                .expect("build ephemeral test analyzer")
+        }
+
+        #[test]
+        fn zero_layer_image_renders_and_quits_on_q() {
+            let tmp = TempDir::new().unwrap();
+            let result = DockerAnalyzeResult {
+                name: "empty:latest".to_owned(),
+                ..Default::default()
+            };
+            let launch = TuiLaunch {
+                image_ref: "empty:latest".to_owned(),
+                result: Arc::new(result),
+                lang: Lang::En,
+                analyzer: sample_analyzer(),
+                config_dir: Some(tmp.path().to_path_buf()),
+            };
+
+            let (mut terminal, mut view) = start_test_view(launch, 80, 24, tmp.path().join("data"));
+            let screen = pump_until(&mut terminal, &mut view, |_, txt| {
+                txt.contains("empty:latest")
+            });
+            assert!(screen.contains("empty:latest"), "{screen}");
+            assert!(screen.contains("[q]Quit"), "{screen}");
+
+            send_key(&mut view, "q");
+            let after_quit = pump_until(&mut terminal, &mut view, |v, _| v.exit_requested());
+            assert!(view.exit_requested(), "expected q to quit:\n{after_quit}");
+            view.stop();
+        }
+
+        #[test]
+        fn many_layers_on_80x24_render_two_pane_layout() {
+            let tmp = TempDir::new().unwrap();
+            let layers: Vec<ImageLayer> = (0..18)
+                .map(|i| ImageLayer {
+                    digest: format!("sha256:{i:064x}"),
+                    cmd: format!("RUN step {i}"),
+                    size: 1024 * (i as u64 + 1),
+                    ..Default::default()
+                })
+                .collect();
+            let mut file_tree_list = vec![vec![]; layers.len()];
+            file_tree_list[17] = vec![FileTreeItem {
+                name: "etc".into(),
+                size: 512,
+                children: vec![FileTreeItem {
+                    name: "app.conf".into(),
+                    mode: "-rw-r--r--".into(),
+                    size: 512,
+                    op: Op::None,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }];
+            let result = DockerAnalyzeResult {
+                name: "many:latest".to_owned(),
+                arch: "amd64".to_owned(),
+                layers,
+                file_tree_list,
+                total_size: 175_104,
+                size: 175_104,
+                base_os: "Alpine 3.20".to_owned(),
+                runtime_compat: RuntimeCompat::default(),
+                ..Default::default()
+            };
+            let launch = TuiLaunch {
+                image_ref: "many:latest".to_owned(),
+                result: Arc::new(result),
+                lang: Lang::En,
+                analyzer: sample_analyzer(),
+                config_dir: Some(tmp.path().to_path_buf()),
+            };
+
+            let (mut terminal, mut view) = start_test_view(launch, 80, 24, tmp.path().join("data"));
+            let screen = pump_until(&mut terminal, &mut view, |_, txt| {
+                txt.contains("many:latest") && txt.contains("etc")
+            });
+            assert!(screen.contains("many:latest"), "{screen}");
+            assert!(screen.contains("amd64"), "{screen}");
+            assert!(screen.contains("18/18"), "{screen}");
+            assert!(screen.contains("171.0 KiB"), "{screen}");
+            assert!(screen.contains("etc"), "{screen}");
+            assert!(screen.contains("100%"), "{screen}");
+            view.stop();
+        }
+
+        #[test]
+        fn tab_and_order_shortcuts_switch_workspaces() {
+            let tmp = TempDir::new().unwrap();
+            let layers = vec![
+                ImageLayer {
+                    digest: format!("sha256:{:064x}", 1),
+                    cmd: "FROM alpine:3.20".to_owned(),
+                    size: 4096,
+                    ..Default::default()
+                },
+                ImageLayer {
+                    digest: format!("sha256:{:064x}", 2),
+                    cmd: "RUN apk add curl".to_owned(),
+                    size: 8192,
+                    ..Default::default()
+                },
+            ];
+            let file_tree_list = vec![
+                vec![FileTreeItem {
+                    name: "bin".into(),
+                    size: 4096,
+                    ..Default::default()
+                }],
+                vec![FileTreeItem {
+                    name: "usr".into(),
+                    size: 8192,
+                    children: vec![FileTreeItem {
+                        name: "curl".into(),
+                        mode: "-rwxr-xr-x".into(),
+                        size: 8192,
+                        op: Op::None,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            ];
+            let result = DockerAnalyzeResult {
+                name: "demo:latest".to_owned(),
+                layers,
+                file_tree_list,
+                total_size: 12_288,
+                size: 12_288,
+                dockerfile: "FROM alpine:3.20\nRUN apk add curl\n".to_owned(),
+                recommendations: vec![Recommendation {
+                    id: "pkg-cache".to_owned(),
+                    severity: "medium".to_owned(),
+                    category: "size".to_owned(),
+                    title: "Clean package cache".to_owned(),
+                    est_saved_bytes: 2048,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let launch = TuiLaunch {
+                image_ref: "demo:latest".to_owned(),
+                result: Arc::new(result),
+                lang: Lang::En,
+                analyzer: sample_analyzer(),
+                config_dir: Some(tmp.path().to_path_buf()),
+            };
+
+            let (mut terminal, mut view) =
+                start_test_view(launch, 100, 30, tmp.path().join("data"));
+            let initial = pump_until(&mut terminal, &mut view, |_, txt| {
+                txt.contains("demo:latest") && txt.contains("usr")
+            });
+            assert!(initial.contains("usr"), "{initial}");
+
+            // Toggle layer sort order with `r`
+            send_key(&mut view, "r");
+            let reversed = pump_until(&mut terminal, &mut view, |_, txt| txt.contains("#1"));
+            assert!(reversed.contains("#1"), "{reversed}");
+
+            // Switch to Treemap (table mode default in terminal)
+            send_key(&mut view, "2");
+            let treemap = pump_until(&mut terminal, &mut view, |_, txt| {
+                txt.contains("Share") || txt.contains("Name")
+            });
+            assert!(treemap.contains("Name"), "{treemap}");
+
+            // Switch to Findings
+            send_key(&mut view, "3");
+            let findings = pump_until(&mut terminal, &mut view, |_, txt| {
+                txt.contains("Clean package cache")
+            });
+            assert!(findings.contains("Clean package cache"), "{findings}");
+
+            // Switch to Dockerfile
+            send_key(&mut view, "4");
+            let dockerfile = pump_until(&mut terminal, &mut view, |_, txt| {
+                txt.contains("RUN apk add curl")
+            });
+            assert!(dockerfile.contains("RUN apk add curl"), "{dockerfile}");
+
+            // Switch back to File Tree
+            send_key(&mut view, "1");
+            let files_again = pump_until(&mut terminal, &mut view, |_, txt| txt.contains("usr"));
+            assert!(files_again.contains("usr"), "{files_again}");
+
+            view.stop();
+        }
     }
 }
+
+#[cfg(feature = "tui")]
+pub use terminal_tui::{restore_terminal, run_app};
+
+/// Restores terminal state when the `tui` feature is disabled (no-op).
+#[cfg(not(feature = "tui"))]
+pub fn restore_terminal() {}
