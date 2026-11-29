@@ -54,7 +54,7 @@ if [ -z "${release_ids}" ]; then
     # Ignore failure if a peer job won the race or a published release
     # appeared between the check and create — upload below still targets
     # the tag, and a second draft would be worse than a failed create.
-    gh release create "$tag" -R "$repo" --draft --title "$tag" --notes "" || true
+    gh release create "$tag" -R "$repo" --draft --title "$tag" --generate-notes || true
 else
     echo "Found release for $tag (id(s): $(echo "$release_ids" | tr '\n' ' '))"
 fi

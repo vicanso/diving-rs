@@ -111,13 +111,14 @@ define bump_version
 		print(ver)') \
 	&& cargo update -p diving-core -p diving-app -p diving -p diving-web --offline >/dev/null \
 	&& cargo update --manifest-path app/Cargo.toml -p nsh-app-diving -p diving-core -p diving-app --offline >/dev/null \
-	&& git add Cargo.toml Cargo.lock app/Cargo.toml app/Cargo.lock app/nsh.json \
+	&& python3 scripts/changelog.py generate --version "$$NEXT" --output CHANGELOG.md \
+	&& git add Cargo.toml Cargo.lock app/Cargo.toml app/Cargo.lock app/nsh.json CHANGELOG.md \
 	&& git commit -m "chore: version $$NEXT" \
 	&& git tag "v$$NEXT" \
-	&& echo "Bumped to $$NEXT (tag v$$NEXT). Run 'git push && git push --tags' to publish."
+	&& echo "Bumped to $$NEXT (tag v$$NEXT) and updated CHANGELOG.md. Run 'git push && git push --tags' to publish."
 endef
 
-.PHONY: version-patch version-minor version-major lint fmt test build-web build-lib build-bin build-web-bin release-web release publish nightly hooks dev-app test-app build-app package-macos package-macos-universal
+.PHONY: version-patch version-minor version-major changelog lint fmt test build-web build-lib build-bin build-web-bin release-web release publish nightly hooks dev-app test-app build-app package-macos package-macos-universal
 
 version-patch:
 	$(call bump_version,patch)
@@ -127,6 +128,10 @@ version-minor:
 
 version-major:
 	$(call bump_version,major)
+
+changelog:
+	@VER=$$(python3 -c 'import re; txt = open("Cargo.toml").read(); print(re.search(r"^version\s*=\s*\"([^\"]+)\"", txt, re.M).group(1))'); \
+	python3 scripts/changelog.py generate --version "$$VER" --output CHANGELOG.md
 
 nightly:
 	@if [ -n "$$(git status --porcelain)" ]; then \

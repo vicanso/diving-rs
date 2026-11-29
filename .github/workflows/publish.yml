@@ -57,17 +57,36 @@ jobs:
           echo "Tag $GITHUB_REF_NAME exactly matches Cargo.toml, app/Cargo.toml, and app/nsh.json ($cargo_ver)"
       - name: Ensure release exists for tag
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME}"
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          has_changelog_notes=false
+          if python3 scripts/changelog.py extract --version "$tag" --input CHANGELOG.md --output "$notes_file" 2>/dev/null && [ -s "$notes_file" ]; then
+            has_changelog_notes=true
+            echo "Loaded release notes for $tag from CHANGELOG.md"
+          else
+            echo "No section for $tag in CHANGELOG.md; will fall back to GitHub auto-generated notes"
+          fi
+
           release_ids="$(
             gh api --paginate "repos/${{ github.repository }}/releases" \
               -q ".[] | select(.tag_name == \"${tag}\") | .id" 2>/dev/null || true
           )"
           if [ -z "${release_ids}" ]; then
             echo "No release for $tag; creating draft..."
-            gh release create "$tag" -R "${{ github.repository }}" \
-              --draft --title "$tag" --notes ""
+            if [ "$has_changelog_notes" = true ]; then
+              gh release create "$tag" -R "${{ github.repository }}" \
+                --draft --title "$tag" --notes-file "$notes_file"
+            else
+              gh release create "$tag" -R "${{ github.repository }}" \
+                --draft --title "$tag" --generate-notes
+            fi
           else
             echo "Found release for $tag (id(s): $(echo "$release_ids" | tr '\n' ' '))"
+            if [ "$has_changelog_notes" = true ]; then
+              gh release edit "$tag" -R "${{ github.repository }}" \
+                --notes-file "$notes_file"
+            fi
           fi
 
   macos:
