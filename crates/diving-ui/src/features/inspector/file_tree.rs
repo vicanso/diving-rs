@@ -45,12 +45,22 @@ fn command_code_max_height(
         viewport_height
     };
     if expanded {
-        px((effective_h * 0.34).clamp(120.0, 340.0))
-    } else if effective_h < 560.0 {
-        px((effective_h * 0.16).clamp(56.0, 92.0))
+        px((effective_h * 0.28).clamp(112.0, 260.0))
     } else {
-        px(164.0)
+        px((effective_h * 0.18).clamp(64.0, 148.0))
     }
+}
+
+fn current_command_code_max_height(command_expanded: Signal<bool>) -> Points {
+    let win = window();
+    let terminal = is_terminal();
+    let narrow_thresh = if terminal { px(560.0) } else { px(768.0) };
+    command_code_max_height(
+        win.height.0,
+        win.width < narrow_thresh,
+        command_expanded.get(),
+        terminal,
+    )
 }
 
 fn min_size_items(lang: UiLang) -> Vec<SelectItem> {
@@ -198,6 +208,9 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
             let wrap_state = state.clone();
 
             view()
+                .w_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
                 .flex_col()
                 .gap_2()
                 .px_4()
@@ -347,27 +360,23 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
                 .child(
                     view()
                         .w_full()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .flex_col()
+                        .max_h(move || current_command_code_max_height(command_expanded))
                         .rounded(radius_inset)
                         .bg(move || theme().muted)
                         .overflow_hidden()
                         .child(
                             scroll()
                                 .w_full()
-                                .max_h(move || {
-                                    let win = window();
-                                    let terminal = is_terminal();
-                                    let narrow_thresh =
-                                        if terminal { px(560.0) } else { px(768.0) };
-                                    command_code_max_height(
-                                        win.height.0,
-                                        win.width < narrow_thresh,
-                                        command_expanded.get(),
-                                        terminal,
-                                    )
-                                })
+                                .min_w(px(0.0))
+                                .min_h(px(0.0))
+                                .max_h(move || current_command_code_max_height(command_expanded))
                                 .child(
                                     view()
                                         .w_full()
+                                        .min_w(px(0.0))
                                         .px(if is_terminal() { px(4.0) } else { px(12.0) })
                                         .py(if is_terminal() { px(0.0) } else { px(8.0) })
                                         .flex_col()
@@ -375,6 +384,8 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
                                             let is_comment =
                                                 !raw_mode && line.starts_with("# ARG ");
                                             text(line)
+                                                .w_full()
+                                                .min_w(px(0.0))
                                                 .text_xs()
                                                 .font_family(font_mono_family())
                                                 .text_color(move || {
@@ -1152,10 +1163,11 @@ mod tests {
     use diving_core::{Analyzer, FileTreeItem, ImageLayer, Op};
     use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
     use nsh_engine::{Clock, EngineConfig, Environment, Idiom, Os, Points, Size};
-    use nsh_testing::{Headless, windowed_root};
+    use nsh_testing::{Headless, LayoutNode, windowed_root};
 
+    use super::super::inspector_workspace;
     use super::*;
-    use crate::domain::DivingService;
+    use crate::domain::{DivingService, SharedRef};
     use crate::features::install_desktop_menus_and_keys;
     use crate::ui::app_tokens;
 
@@ -1625,13 +1637,14 @@ mod tests {
 
     #[test]
     fn command_code_max_height_adapts_to_viewport_and_expansion() {
-        assert!((command_code_max_height(820.0, false, false, false).0 - 164.0).abs() < 0.1);
-        assert!((command_code_max_height(820.0, false, true, false).0 - 278.8).abs() < 0.1);
-        assert!((command_code_max_height(1200.0, false, true, false).0 - 340.0).abs() < 0.1);
-        assert!((command_code_max_height(460.0, false, false, false).0 - 73.6).abs() < 0.1);
-        assert!((command_code_max_height(460.0, false, true, false).0 - 156.4).abs() < 0.1);
-        assert!((command_code_max_height(600.0, true, false, false).0 - 83.2).abs() < 0.1);
-        assert!((command_code_max_height(600.0, true, true, false).0 - 176.8).abs() < 0.1);
+        assert!((command_code_max_height(820.0, false, false, false).0 - 147.6).abs() < 0.1);
+        assert!((command_code_max_height(820.0, false, true, false).0 - 229.6).abs() < 0.1);
+        assert!((command_code_max_height(1200.0, false, false, false).0 - 148.0).abs() < 0.1);
+        assert!((command_code_max_height(1200.0, false, true, false).0 - 260.0).abs() < 0.1);
+        assert!((command_code_max_height(460.0, false, false, false).0 - 82.8).abs() < 0.1);
+        assert!((command_code_max_height(460.0, false, true, false).0 - 128.8).abs() < 0.1);
+        assert!((command_code_max_height(600.0, true, false, false).0 - 93.6).abs() < 0.1);
+        assert!((command_code_max_height(600.0, true, true, false).0 - 145.6).abs() < 0.1);
         assert!((command_code_max_height(384.0, false, false, true).0 - 32.0).abs() < 0.1);
         assert!((command_code_max_height(480.0, false, false, true).0 - 48.0).abs() < 0.1);
         assert!((command_code_max_height(384.0, false, true, true).0 - 115.2).abs() < 0.1);
@@ -1770,5 +1783,223 @@ mod tests {
             .expect("scroll expanded command box");
         app.wait_for_within("echo step-60", Duration::from_secs(2))
             .expect("bottom line of expanded command becomes visible after scroll");
+    }
+
+    #[component]
+    fn RawLongCommandInspectorHarness() -> impl IntoElement {
+        let analyzer = Analyzer::builder().build().expect("ephemeral analyzer");
+        let state = AppState::new(DivingService::with_analyzer(analyzer));
+        provide_context(state.clone());
+
+        let single_line_cmd = concat!(
+            "RUN |2 REDIS_DOWNLOAD_URL=https://github.com/redis/redis/releases/download/8.12.0/redis-full-8.12.0.tar.gz ",
+            "REDIS_DOWNLOAD_SHA=e9d9fb3a6e62960f064f5281fcb42e99692d2c420701d151fbe4327ff57e30bd ",
+            "/bin/sh -c set -eux;   apk add --no-cache --virtual .build-deps     coreutils     dpkg-dev dpkg     gcc     linux-headers     musl-dev     openssl-dev     zstd-dev     g++;   ",
+            "arch=\"$(dpkg --print-architecture | awk -F- '{ print $NF }')\";   case \"$arch\" in     'amd64') BUILD_WITH_MODULES=yes ;;     'arm64') BUILD_WITH_MODULES=yes ;;     *) echo >&2 \"Modules are NOT supported! unsupported architecture: '$arch'\"; BUILD_WITH_MODULES=no ;;   esac;   ",
+            "if [ \"$BUILD_WITH_MODULES\" = \"yes\" ]; then     apk add --no-cache --virtual .module-build-deps       autoconf       automake       bash       bsd-compat-headers       clang21-libclang       cmake       curl       g++       git       libffi-dev       lld       make       ninja       openssh       openssl       py-virtualenv       py3-cryptography       py3-pip       python3       python3-dev       rsync       tar       unzip       which       xsimd       xz;   fi;   ",
+            "pip install -q --upgrade setuptools;   PIP_BREAK_SYSTEM_PACKAGES=1 pip install -q addict toml jinja2 ramp-packer ;   ",
+            "wget -O redis.tar.gz \"$REDIS_DOWNLOAD_URL\";   echo \"$REDIS_DOWNLOAD_SHA *redis.tar.gz\" | sha256sum -c -;   mkdir -p /usr/src/redis;   tar -xzf redis.tar.gz -C /usr/src/redis --strip-components=1;   rm redis.tar.gz;   ",
+            "grep -E '^ *createBoolConfig[(]\"protected-mode\",.*, *1 *,.*[)],$' /usr/src/redis/src/config.c;   sed -ri 's!^( *createBoolConfig[(]\"protected-mode\",.*, *)[1]( *,.*[)],)$!\\10\\2!' /usr/src/redis/src/config.c;   grep -E '^ *createBoolConfig[(]\"protected-mode\",.*, *0 *,.*[)],$' /usr/src/redis/src/config.c;   ",
+            "gnuArch=\"$(dpkg-architecture --query DEB_BUILD_GNU_TYPE)\";   extraJemallocConfigureFlags=\"--build=$gnuArch\";   dpkgArch=\"$(dpkg --print-architecture)\";   case \"${dpkgArch##*-}\" in     amd64 | i386 | x32)       extraJemallocConfigureFlags=\"$extraJemallocConfigureFlags --with-lg-page=12\" ;;     *)       extraJemallocConfigureFlags=\"$extraJemallocConfigureFlags --with-lg-page=16\" ;;   esac;   extraJemallocConfigureFlags=\"$extraJemallocConfigureFlags --with-lg-hugepage=21\";   ",
+            "grep -F 'cd jemalloc && ./configure ' /usr/src/redis/deps/Makefile;   sed -ri 's!cd jemalloc && ./configure !&'\"$extraJemallocConfigureFlags\"' !' /usr/src/redis/deps/Makefile;   grep -F \"cd jemalloc && ./configure $extraJemallocConfigureFlags \" /usr/src/redis/deps/Makefile;   ",
+            "export RUST_DYN_CRT=1;   export PATH=\"/usr/lib/llvm21/bin:$PATH\";   export BUILD_TLS=yes;   export BUILD_COMPRESSION=yes;   if [ \"$BUILD_WITH_MODULES\" = \"yes\" ]; then     export LTO=1;     make -C /usr/src/redis/modules install-rust INSTALL_RUST_TOOLCHAIN=yes;     make -C /usr/src/redis -j \"$(nproc)\" deploy;     make -C /usr/src/redis/modules uninstall-rust INSTALL_RUST_TOOLCHAIN=yes;   else     make -C /usr/src/redis -j \"$(nproc)\" deploy redis;   fi;   ",
+            "rm -r /usr/src/redis;   runDeps=\"$(scanelf --needed --nobanner --format '%n#p' --recursive /usr/local     | tr ',' '\\n'     | sort -u     | awk 'system(\"[ -e /usr/local/lib/\" $1 \" ]\") == 0 { next } { print \"so:\" $1 }'     )\";   apk add --no-network --virtual .redis-rundeps $runDeps;   if [ \"$BUILD_WITH_MODULES\" = \"yes\" ]; then     apk del --no-network .module-build-deps;   fi;   apk del --no-network .build-deps;   rm -rf ~/.cache ~/.gitconfig;   redis-cli --version;   redis-server --version; # buildkit"
+        );
+        let children = (1..=30)
+            .map(|i| FileTreeItem {
+                name: format!("file-{i:02}.dat"),
+                size: i * 1024,
+                op: Op::Added,
+                mode: "-rw-r--r--".to_owned(),
+                ..Default::default()
+            })
+            .collect();
+        let res = Arc::new(DockerAnalyzeResult {
+            os: "linux".to_owned(),
+            arch: "amd64".to_owned(),
+            base_os: "Alpine Linux 3.23.8".to_owned(),
+            size: 41_000_000,
+            total_size: 114_200_000,
+            layers: vec![ImageLayer {
+                digest: "sha256:redis8".to_owned(),
+                cmd: single_line_cmd.to_owned(),
+                size: 37_100_000,
+                unpack_size: 114_200_000,
+                empty: false,
+                ..Default::default()
+            }],
+            file_tree_list: vec![vec![FileTreeItem {
+                name: "usr".to_owned(),
+                size: 114_200_000,
+                op: Op::Added,
+                mode: "drwxr-xr-x".to_owned(),
+                children,
+                ..Default::default()
+            }]],
+            ..Default::default()
+        });
+        let summary = SharedRef::new(res.summary());
+        state.result.set(Some(res));
+        state.summary.set(Some(summary));
+        state.current_image.set("redis:8.12.0".to_owned());
+        state.selected_layer.set(0);
+        state.tree_expand_all.set(true);
+
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex_col()
+            .bg(move || theme().background)
+            .child(inspector_workspace(state))
+    }
+
+    fn collect_right_pane_scrolls(app: &Headless) -> Vec<LayoutNode> {
+        let mut right_scrolls: Vec<_> = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .filter(|n| {
+                n.scroll.as_ref().is_some_and(|s| !s.horizontal) && n.bounds.origin.x.0 >= 240.0
+            })
+            .collect();
+        right_scrolls.sort_by(|a, b| {
+            a.bounds
+                .origin
+                .y
+                .0
+                .partial_cmp(&b.bounds.origin.y.0)
+                .unwrap_or(Ordering::Equal)
+        });
+        right_scrolls
+    }
+
+    #[test]
+    fn raw_single_line_long_command_stays_bounded_and_scrollable_in_inspector() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(1200.0), Points(823.0)),
+            ..EngineConfig::new(
+                windowed_root::<RawLongCommandInspectorHarness>().tokens(app_tokens()),
+            )
+        };
+        let mut app = Headless::start(config).expect("start raw long command inspector harness");
+        app.wait_for_within("Raw", Duration::from_secs(2))
+            .expect("Raw toggle visible");
+        app.wait_for_within("file-01.dat", Duration::from_secs(2))
+            .expect("file tree rows rendered");
+
+        app.press("Raw").expect("toggle Raw mode on");
+        app.wait_for_within("text:/REDIS_DOWNLOAD_URL=/", Duration::from_secs(2))
+            .expect("raw command rendered");
+
+        let right_scrolls = collect_right_pane_scrolls(&app);
+        assert!(
+            right_scrolls.len() >= 2,
+            "expected cmd_scroll + tree_scroll in right pane, got {}",
+            right_scrolls.len()
+        );
+        let cmd_scroll = &right_scrolls[0];
+        let tree_scroll = &right_scrolls[right_scrolls.len() - 1];
+        let cmd_h = cmd_scroll.bounds.size.height.0;
+        let cmd_w = cmd_scroll.bounds.size.width.0;
+        let cmd_content_h = cmd_scroll
+            .scroll
+            .as_ref()
+            .and_then(|s| s.content_size)
+            .map_or(0.0, |s| s.height.0);
+        let tree_h = tree_scroll.bounds.size.height.0;
+        let tree_bottom = tree_scroll.bounds.origin.y.0 + tree_h;
+        assert!(
+            cmd_h > 0.0 && cmd_h <= 152.0,
+            "raw wrapped command box must stay bounded on 823pt viewport (got {cmd_h:.1})"
+        );
+        assert!(
+            cmd_content_h > cmd_h + 50.0,
+            "raw wrapped command box must be vertically scrollable (content={cmd_content_h:.1}, box={cmd_h:.1})"
+        );
+        assert!(
+            tree_h >= 380.0 && tree_bottom <= 823.5,
+            "file tree must retain generous height inside 823pt viewport (h={tree_h:.1}, bottom={tree_bottom:.1})"
+        );
+
+        let raw_text_node = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| {
+                n.text
+                    .as_ref()
+                    .is_some_and(|t| t.text.text.contains("REDIS_DOWNLOAD_URL="))
+            })
+            .expect("raw command text node");
+        assert!(
+            raw_text_node.bounds.size.width.0 <= cmd_w + 0.5,
+            "wrapped raw text must fit within command scroll width (text_w={:.1}, scroll_w={cmd_w:.1})",
+            raw_text_node.bounds.size.width.0
+        );
+
+        let cmd_id = cmd_scroll.id;
+        app.scroll(&format!("view:{cmd_id}"), px(800.0))
+            .expect("scroll raw wrapped command box");
+        app.wait_for_within("text:/redis-server --version;/", Duration::from_secs(2))
+            .expect("tail of scrolled raw command visible");
+
+        app.press("Wrap").expect("toggle Wrap off");
+        let unwrapped_scrolls = collect_right_pane_scrolls(&app);
+        let unwrapped_cmd = &unwrapped_scrolls[0];
+        let unwrapped_tree = &unwrapped_scrolls[unwrapped_scrolls.len() - 1];
+        assert!(
+            unwrapped_cmd.bounds.size.height.0 <= 48.0,
+            "unwrapped single-line command box must shrink to compact single row (got {:.1})",
+            unwrapped_cmd.bounds.size.height.0
+        );
+        assert!(
+            unwrapped_tree.bounds.size.height.0 >= 480.0,
+            "file tree must reclaim space when Wrap is turned off (got {:.1})",
+            unwrapped_tree.bounds.size.height.0
+        );
+
+        // Min-window height (640pt) must also keep command compact and file tree generous.
+        let min_config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(1200.0), Points(640.0)),
+            ..EngineConfig::new(
+                windowed_root::<RawLongCommandInspectorHarness>().tokens(app_tokens()),
+            )
+        };
+        let mut min_app = Headless::start(min_config).expect("start 640pt inspector harness");
+        min_app
+            .wait_for_within("Raw", Duration::from_secs(2))
+            .expect("Raw toggle visible on 640pt viewport");
+        min_app
+            .wait_for_within("file-01.dat", Duration::from_secs(2))
+            .expect("file tree visible on 640pt viewport");
+        min_app.press("Raw").expect("toggle Raw on 640pt viewport");
+        min_app
+            .wait_for_within("text:/REDIS_DOWNLOAD_URL=/", Duration::from_secs(2))
+            .expect("raw command rendered on 640pt viewport");
+        let min_scrolls = collect_right_pane_scrolls(&min_app);
+        assert!(
+            min_scrolls.len() >= 2,
+            "expected cmd_scroll + tree_scroll on 640pt viewport"
+        );
+        assert!(
+            min_scrolls[0].bounds.size.height.0 <= 120.0,
+            "command box must stay compact on 640pt min viewport (got {:.1})",
+            min_scrolls[0].bounds.size.height.0
+        );
+        assert!(
+            min_scrolls[min_scrolls.len() - 1].bounds.size.height.0 >= 240.0,
+            "file tree must stay >= 240pt on 640pt min viewport (got {:.1})",
+            min_scrolls[min_scrolls.len() - 1].bounds.size.height.0
+        );
     }
 }
