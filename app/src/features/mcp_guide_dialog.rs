@@ -99,126 +99,129 @@ fn dialog_body(state: AppState) -> impl IntoElement {
             .is_some_and(|info| info.mcp.token_required)
     });
 
-    scroll().max_h(px(520.0)).child(
-        view()
-            .flex_col()
-            .gap_3()
-            .child(
-                text(move || t(lang.get(), "mcp.intro"))
-                    .text_sm()
-                    .text_color(move || theme().muted_foreground),
-            )
-            .child(when(host_blocked, move || {
-                ui_banner(
-                    BannerTone::Warning,
-                    move || {
-                        let host = host_sig.get();
-                        let display = if host.is_empty() {
-                            "localhost".to_owned()
-                        } else {
-                            host
-                        };
-                        SharedString::from(tf(lang.get(), "mcp.host_blocked", &[&display]))
-                    },
-                    None,
+    scroll()
+        .w_full()
+        .max_h(move || (window().height - px(188.0)).clamp(px(180.0), px(680.0)))
+        .child(
+            view()
+                .flex_col()
+                .gap_3()
+                .child(
+                    text(move || t(lang.get(), "mcp.intro"))
+                        .text_sm()
+                        .text_color(move || theme().muted_foreground),
                 )
-            }))
-            .child(when(
-                move || token_required.get(),
-                move || {
+                .child(when(host_blocked, move || {
                     ui_banner(
-                        BannerTone::Info,
-                        move || SharedString::from(t(lang.get(), "mcp.token_notice")),
+                        BannerTone::Warning,
+                        move || {
+                            let host = host_sig.get();
+                            let display = if host.is_empty() {
+                                "localhost".to_owned()
+                            } else {
+                                host
+                            };
+                            SharedString::from(tf(lang.get(), "mcp.host_blocked", &[&display]))
+                        },
                         None,
                     )
-                },
-            ))
-            .child(
-                view()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(section_heading(move || {
-                        SharedString::from(t(lang.get(), "mcp.endpoint_label"))
-                    }))
-                    .child(ui_code_snippet(
-                        move || SharedString::from(effective_endpoint(&endpoint_sig.get())),
-                        "MCP endpoint URL",
-                    )),
-            )
-            .child(
-                view()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(section_heading(move || {
-                        SharedString::from(t(lang.get(), "mcp.claude_label"))
-                    }))
-                    .child(ui_code_snippet(
-                        move || {
-                            let ep = effective_endpoint(&endpoint_sig.get());
-                            SharedString::from(format_claude_command(&ep, token_required.get()))
-                        },
-                        "Claude Code MCP command",
-                    )),
-            )
-            .child(
-                view()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(section_heading(move || {
-                        SharedString::from(t(lang.get(), "mcp.json_label"))
-                    }))
-                    .child(ui_code_snippet(
-                        move || {
-                            let ep = effective_endpoint(&endpoint_sig.get());
-                            SharedString::from(format_json_config(&ep, token_required.get()))
-                        },
-                        "MCP JSON client config",
-                    ))
-                    .child(
-                        text(move || t(lang.get(), "mcp.json_note"))
-                            .text_xs()
-                            .text_color(move || theme().muted_foreground),
-                    ),
-            )
-            .child(
-                view()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(section_heading(move || {
-                        SharedString::from(t(lang.get(), "mcp.tools_label"))
-                    }))
-                    .child(view().flex_col().gap_1p5().children(MCP_TOOLS.iter().map(
-                        |&(name, desc_key)| {
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    view()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(radius_inset)
-                                        .bg(move || theme().muted)
-                                        .border_1()
-                                        .border_color(move || theme().border)
-                                        .child(
-                                            text(name)
-                                                .text_xs()
-                                                .font_family(font_mono_family())
-                                                .text_color(move || theme().foreground),
-                                        ),
-                                )
-                                .child(
-                                    text(move || t(lang.get(), desc_key))
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .text_xs()
-                                        .text_color(move || theme().muted_foreground),
-                                )
-                        },
-                    ))),
-            ),
-    )
+                }))
+                .child(when(
+                    move || token_required.get(),
+                    move || {
+                        ui_banner(
+                            BannerTone::Info,
+                            move || SharedString::from(t(lang.get(), "mcp.token_notice")),
+                            None,
+                        )
+                    },
+                ))
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(section_heading(move || {
+                            SharedString::from(t(lang.get(), "mcp.endpoint_label"))
+                        }))
+                        .child(ui_code_snippet(
+                            move || SharedString::from(effective_endpoint(&endpoint_sig.get())),
+                            "MCP endpoint URL",
+                        )),
+                )
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(section_heading(move || {
+                            SharedString::from(t(lang.get(), "mcp.claude_label"))
+                        }))
+                        .child(ui_code_snippet(
+                            move || {
+                                let ep = effective_endpoint(&endpoint_sig.get());
+                                SharedString::from(format_claude_command(&ep, token_required.get()))
+                            },
+                            "Claude Code MCP command",
+                        )),
+                )
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(section_heading(move || {
+                            SharedString::from(t(lang.get(), "mcp.json_label"))
+                        }))
+                        .child(ui_code_snippet(
+                            move || {
+                                let ep = effective_endpoint(&endpoint_sig.get());
+                                SharedString::from(format_json_config(&ep, token_required.get()))
+                            },
+                            "MCP JSON client config",
+                        ))
+                        .child(
+                            text(move || t(lang.get(), "mcp.json_note"))
+                                .text_xs()
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(section_heading(move || {
+                            SharedString::from(t(lang.get(), "mcp.tools_label"))
+                        }))
+                        .child(view().flex_col().gap_1p5().children(MCP_TOOLS.iter().map(
+                            |&(name, desc_key)| {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        view()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(radius_inset)
+                                            .bg(move || theme().muted)
+                                            .border_1()
+                                            .border_color(move || theme().border)
+                                            .child(
+                                                text(name)
+                                                    .text_xs()
+                                                    .font_family(font_mono_family())
+                                                    .text_color(move || theme().foreground),
+                                            ),
+                                    )
+                                    .child(
+                                        text(move || t(lang.get(), desc_key))
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_xs()
+                                            .text_color(move || theme().muted_foreground),
+                                    )
+                            },
+                        ))),
+                ),
+        )
 }
 
 fn dialog_footer(state: AppState) -> impl IntoElement {
@@ -340,5 +343,69 @@ mod tests {
         .expect("403 host warning banner rendered");
         app.wait_for_within("text:/mcpServers/", Duration::from_secs(1))
             .expect("MCP JSON snippet shown");
+    }
+
+    #[test]
+    fn mcp_guide_dialog_fits_within_short_viewport_and_scrolls() {
+        let routes = HashMap::from([(
+            "GET https://diving.example.com/tools/diving/api/latest-images".to_owned(),
+            stub_json(
+                200,
+                br#"{"images":["nginx:alpine"],"version":"0.12.3","mcp":{"enabled":true,"tokenRequired":false}}"#,
+            ),
+        )]);
+        let network = Arc::new(StubNetwork::new(routes));
+        let config = EngineConfig {
+            environment: Environment {
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(1280.0), Points(560.0)),
+            network: Some(network),
+            ..EngineConfig::new(windowed_root::<McpGuideHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start_at_page(config, "https://diving.example.com/tools/diving/")
+            .expect("start MCP guide short-viewport harness");
+
+        app.wait_for_within("text:server:mcp:true", Duration::from_secs(3))
+            .expect("server metadata loaded");
+        app.press("Open MCP").expect("open MCP guide dialog");
+        app.wait_for_within("Connect AI via MCP", Duration::from_secs(3))
+            .expect("MCP dialog title visible");
+        app.wait_for_within("Close", Duration::from_secs(2))
+            .expect("MCP Close button visible");
+
+        let nodes = app.screen().layout_nodes();
+        let title_node = nodes
+            .iter()
+            .find(|n| {
+                n.text
+                    .as_ref()
+                    .is_some_and(|t| t.text.text == "Connect AI via MCP")
+            })
+            .expect("MCP title layout node");
+        let close_node = nodes
+            .iter()
+            .find(|n| n.text.as_ref().is_some_and(|t| t.text.text == "Close"))
+            .expect("MCP Close layout node");
+        assert!(
+            title_node.bounds.origin.y.0 >= 0.0,
+            "dialog title must not clip above top of 560pt viewport (y={:.1})",
+            title_node.bounds.origin.y.0
+        );
+        let close_bottom = close_node.bounds.origin.y.0 + close_node.bounds.size.height.0;
+        assert!(
+            close_bottom <= 560.0,
+            "dialog footer Close button must stay inside 560pt viewport (bottom={close_bottom:.1})"
+        );
+
+        let body_scroll = nodes
+            .iter()
+            .find(|n| n.scroll.as_ref().is_some_and(|s| !s.horizontal))
+            .expect("MCP dialog body scroll node");
+        app.scroll(&format!("view:{}", body_scroll.id), px(300.0))
+            .expect("scroll MCP dialog body");
+        app.wait_for_within("latest_images", Duration::from_secs(2))
+            .expect("bottom MCP tool visible after scrolling dialog body");
     }
 }

@@ -52,7 +52,7 @@ fn dialog_body(state: AppState) -> impl IntoElement {
         ))
         .child(
             view()
-                .h(px(420.0))
+                .h(move || (window().height - px(240.0)).clamp(px(180.0), px(420.0)))
                 .flex_row()
                 .gap_4()
                 .child(rules_sidebar(list_state))

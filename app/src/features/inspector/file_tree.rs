@@ -23,6 +23,21 @@ use crate::ui::{
     ui_status_badge,
 };
 
+fn command_code_max_height(viewport_height: f32, narrow_mobile: bool, expanded: bool) -> Points {
+    let effective_h = if narrow_mobile {
+        (viewport_height - 80.0).max(260.0)
+    } else {
+        viewport_height
+    };
+    if expanded {
+        px((effective_h * 0.34).clamp(120.0, 340.0))
+    } else if effective_h < 560.0 {
+        px((effective_h * 0.16).clamp(56.0, 92.0))
+    } else {
+        px(164.0)
+    }
+}
+
 fn min_size_items(lang: UiLang) -> Vec<SelectItem> {
     vec![
         SelectItem::new("0", t(lang, "tree.size_all")),
@@ -96,6 +111,7 @@ pub fn file_tree_tab(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
+        .overflow_hidden()
         .flex_col()
         .child(command_inspector(state.clone(), res.clone()))
         .child(when(
@@ -126,6 +142,7 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
 
     view()
         .w_full()
+        .flex_shrink_0()
         .flex_col()
         .bg(move || theme().background)
         .border_b_1()
@@ -315,26 +332,39 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
                 .child(
                     view()
                         .w_full()
-                        .px_3()
-                        .py_2()
                         .rounded(radius_inset)
                         .bg(move || theme().muted)
-                        .children(visible_lines.into_iter().map(move |line| {
-                            let is_comment = !raw_mode && line.starts_with("# ARG ");
-                            text(line)
-                                .text_xs()
-                                .font_family(font_mono_family())
-                                .text_color(move || {
-                                    if is_comment {
-                                        theme().muted_foreground
-                                    } else {
-                                        theme().foreground
-                                    }
+                        .overflow_hidden()
+                        .child(
+                            scroll()
+                                .w_full()
+                                .max_h(move || {
+                                    let win = window();
+                                    command_code_max_height(
+                                        win.height.0,
+                                        win.width < px(768.0),
+                                        command_expanded.get(),
+                                    )
                                 })
-                                .number_of_lines(
-                                    move || if command_wrap.get() { 0_u32 } else { 1_u32 },
-                                )
-                        })),
+                                .child(view().w_full().px_3().py_2().flex_col().children(
+                                    visible_lines.into_iter().map(move |line| {
+                                        let is_comment = !raw_mode && line.starts_with("# ARG ");
+                                        text(line)
+                                            .text_xs()
+                                            .font_family(font_mono_family())
+                                            .text_color(move || {
+                                                if is_comment {
+                                                    theme().muted_foreground
+                                                } else {
+                                                    theme().foreground
+                                                }
+                                            })
+                                            .number_of_lines(move || {
+                                                if command_wrap.get() { 0_u32 } else { 1_u32 }
+                                            })
+                                    }),
+                                )),
+                        ),
                 )
                 .into_element()
         }))
@@ -363,6 +393,7 @@ fn filter_toolbar(state: AppState) -> impl IntoElement {
 
     view()
         .w_full()
+        .flex_shrink_0()
         .flex_row()
         .items_center()
         .gap(move || if compact_bar.get() { px(4.0) } else { px(8.0) })
@@ -518,6 +549,7 @@ fn column_header(state: AppState) -> impl IntoElement {
     view()
         .w_full()
         .h(px(28.0))
+        .flex_shrink_0()
         .flex_row()
         .items_center()
         .gap_2()
@@ -1036,6 +1068,7 @@ fn virtual_tree(
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
@@ -1511,5 +1544,151 @@ mod tests {
         app.press("Wrap").expect("toggle Wrap off");
         app.wait_for_within("wrap=false;raw=true", Duration::from_secs(2))
             .expect("command_wrap toggled off");
+    }
+
+    #[test]
+    fn command_code_max_height_adapts_to_viewport_and_expansion() {
+        assert!((command_code_max_height(820.0, false, false).0 - 164.0).abs() < 0.1);
+        assert!((command_code_max_height(820.0, false, true).0 - 278.8).abs() < 0.1);
+        assert!((command_code_max_height(1200.0, false, true).0 - 340.0).abs() < 0.1);
+        assert!((command_code_max_height(460.0, false, false).0 - 73.6).abs() < 0.1);
+        assert!((command_code_max_height(460.0, false, true).0 - 156.4).abs() < 0.1);
+        assert!((command_code_max_height(600.0, true, false).0 - 83.2).abs() < 0.1);
+        assert!((command_code_max_height(600.0, true, true).0 - 176.8).abs() < 0.1);
+    }
+
+    #[component]
+    fn LongCommandFileTreeHarness() -> impl IntoElement {
+        let analyzer = Analyzer::builder().build().expect("ephemeral analyzer");
+        let state = AppState::new(DivingService::with_analyzer(analyzer));
+        provide_context(state.clone());
+
+        let cmd_body = (1..=60)
+            .map(|i| format!("echo step-{i}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let children = (1..=12)
+            .map(|i| FileTreeItem {
+                name: format!("file-{i:02}.dat"),
+                size: i * 1024,
+                op: Op::Added,
+                mode: "-rw-r--r--".to_owned(),
+                ..Default::default()
+            })
+            .collect();
+        let res = Arc::new(DockerAnalyzeResult {
+            layers: vec![ImageLayer {
+                digest: "sha256:longcmd".to_owned(),
+                cmd: format!("/bin/sh -c {cmd_body}"),
+                size: 4096,
+                unpack_size: 8192,
+                empty: false,
+                ..Default::default()
+            }],
+            file_tree_list: vec![vec![FileTreeItem {
+                name: "app".to_owned(),
+                size: 78_000,
+                op: Op::Added,
+                mode: "drwxr-xr-x".to_owned(),
+                children,
+                ..Default::default()
+            }]],
+            ..Default::default()
+        });
+        state.result.set(Some(res.clone()));
+        state.selected_layer.set(0);
+        state.tree_expand_all.set(true);
+
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex_col()
+            .bg(move || theme().background)
+            .child(file_tree_tab(state, res))
+    }
+
+    #[test]
+    fn expanded_command_inspector_stays_bounded_and_preserves_file_tree_height() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(1280.0), Points(500.0)),
+            ..EngineConfig::new(windowed_root::<LongCommandFileTreeHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start long command file_tree harness");
+        app.wait_for_within("Show 52 more lines", Duration::from_secs(2))
+            .expect("Show 52 more lines button rendered");
+        app.wait_for_within("file-01.dat", Duration::from_secs(2))
+            .expect("file tree rows rendered");
+
+        let collect_vertical_scrolls = |app: &Headless| {
+            let mut nodes: Vec<_> = app
+                .screen()
+                .layout_nodes()
+                .into_iter()
+                .filter(|n| n.scroll.as_ref().is_some_and(|s| !s.horizontal))
+                .collect();
+            nodes.sort_by(|a, b| {
+                a.bounds
+                    .origin
+                    .y
+                    .0
+                    .partial_cmp(&b.bounds.origin.y.0)
+                    .unwrap_or(Ordering::Equal)
+            });
+            nodes
+        };
+
+        let before = collect_vertical_scrolls(&app);
+        assert!(
+            before.len() >= 2,
+            "expected command scroll + virtual_list scroll, got {}",
+            before.len()
+        );
+        let cmd_before = &before[0];
+        let tree_before = &before[before.len() - 1];
+        assert!(
+            cmd_before.bounds.size.height.0 <= 96.0,
+            "collapsed command box must stay compact on 500pt viewport (got {:.1})",
+            cmd_before.bounds.size.height.0
+        );
+        assert!(
+            tree_before.bounds.size.height.0 >= 120.0,
+            "file tree must keep generous height when collapsed (got {:.1})",
+            tree_before.bounds.size.height.0
+        );
+
+        app.press("Show 52 more lines")
+            .expect("expand 60-line command");
+        app.wait_for_within("Collapse", Duration::from_secs(2))
+            .expect("command expanded");
+
+        let after = collect_vertical_scrolls(&app);
+        let cmd_after = &after[0];
+        let tree_after = &after[after.len() - 1];
+        assert!(
+            cmd_after.bounds.size.height.0 > 0.0 && cmd_after.bounds.size.height.0 <= 180.0,
+            "expanded command scroll box must stay bounded on 500pt viewport (got {:.1})",
+            cmd_after.bounds.size.height.0
+        );
+        assert!(
+            tree_after.bounds.size.height.0 >= 80.0,
+            "file tree must stay visible and scrollable when command is expanded (got {:.1})",
+            tree_after.bounds.size.height.0
+        );
+        assert!(
+            tree_after.bounds.origin.y.0 + tree_after.bounds.size.height.0 <= 500.5,
+            "file tree must remain inside 500pt viewport (bottom={:.1})",
+            tree_after.bounds.origin.y.0 + tree_after.bounds.size.height.0
+        );
+
+        let cmd_id = cmd_after.id;
+        app.scroll(&format!("view:{cmd_id}"), px(300.0))
+            .expect("scroll expanded command box");
+        app.wait_for_within("echo step-60", Duration::from_secs(2))
+            .expect("bottom line of expanded command becomes visible after scroll");
     }
 }

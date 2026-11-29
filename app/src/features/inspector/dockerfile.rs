@@ -231,7 +231,7 @@ fn metadata_panel(
     lang: Signal<UiLang>,
 ) -> impl IntoElement {
     scroll()
-        .max_h(px(220.0))
+        .max_h(move || (window().height * 0.28).clamp(px(100.0), px(220.0)))
         .w_full()
         .bg(move || theme().background)
         .border_b_1()

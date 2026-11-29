@@ -322,7 +322,7 @@ fn picker_body(state: AppState) -> impl IntoElement {
         ))
         .child(
             view()
-                .h(px(300.0))
+                .h(move || (window().height - px(290.0)).clamp(px(140.0), px(340.0)))
                 .flex_col()
                 .rounded(radius_inset)
                 .border_1()

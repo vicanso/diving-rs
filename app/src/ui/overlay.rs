@@ -372,7 +372,20 @@ pub fn ui_dialog(
             .flex_1()
             .items_center()
             .justify_center()
-            .p_6()
+            .py(move || {
+                if window().height < px(600.0) {
+                    px(12.0)
+                } else {
+                    px(24.0)
+                }
+            })
+            .px(move || {
+                if window().width < px(640.0) {
+                    px(12.0)
+                } else {
+                    px(24.0)
+                }
+            })
             .child(
                 view()
                     .absolute()
@@ -385,6 +398,8 @@ pub fn ui_dialog(
                     .bind_motion(&m)
                     .w_full()
                     .max_w(max_width)
+                    .max_h(move || (window().height - px(24.0)).max(px(220.0)))
+                    .flex_col()
                     .rounded(radius_lg)
                     .bg(move || theme().card)
                     .border_1()
@@ -394,6 +409,7 @@ pub fn ui_dialog(
                     .on_press(|| {})
                     .child(
                         view()
+                            .flex_shrink_0()
                             .flex_row()
                             .items_center()
                             .justify_between()
@@ -421,9 +437,10 @@ pub fn ui_dialog(
                                 move || open.set(false),
                             )),
                     )
-                    .child(view().p_4().child(body()))
+                    .child(view().min_h(px(0.0)).p_4().child(body()))
                     .child(
                         view()
+                            .flex_shrink_0()
                             .flex_row()
                             .items_center()
                             .justify_end()

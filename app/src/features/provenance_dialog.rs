@@ -91,120 +91,128 @@ fn provenance_body(state: AppState) -> impl IntoElement {
             None,
             Some(Box::new(move || esc_state.provenance_open.set(false))),
         ))
-        .child(scroll().max_h(px(380.0)).w_full().child(dynamic(move || {
-            let query = debounced_query.get();
-            if query.is_empty() {
-                return ui_empty_state(
-                    IconName::Search,
-                    move || SharedString::from(t(lang.get(), "provenance.title")),
-                    move || SharedString::from(t(lang.get(), "provenance.empty")),
-                    None,
-                )
-                .into_element();
-            }
-            if res_sig.get().is_none() {
-                return view().into_element();
-            }
-            let matched = hits.get();
-            if matched.is_empty() {
-                return ui_empty_state(
-                    IconName::Search,
-                    move || SharedString::from(t(lang.get(), "provenance.no_matches")),
-                    "",
-                    None,
-                )
-                .into_element();
-            }
-
-            view()
+        .child(
+            scroll()
+                .max_h(move || (window().height - px(260.0)).clamp(px(140.0), px(420.0)))
                 .w_full()
-                .p_1()
-                .flex_col()
-                .gap_1()
-                .children(matched.into_iter().map(|hit| {
-                    let jump_state = state.clone();
-                    let key_jump_state = state.clone();
-                    let jump_path = hit.path.clone();
-                    let key_jump_path = hit.path.clone();
-                    let layer_idx = hit.layer_index;
-                    let op_kind = match hit.op {
-                        Op::Removed => FileOpKind::Removed,
-                        Op::Modified => FileOpKind::Modified,
-                        Op::None | Op::Added => FileOpKind::Added,
-                    };
-                    let layer_badge = format!("#{:02}", layer_idx + 1);
-                    let size_str = format_bytes(hit.size);
-                    let cmd_preview = hit.layer_cmd;
-                    let a11y_label = format!("{layer_badge} {}", hit.path);
+                .child(dynamic(move || {
+                    let query = debounced_query.get();
+                    if query.is_empty() {
+                        return ui_empty_state(
+                            IconName::Search,
+                            move || SharedString::from(t(lang.get(), "provenance.title")),
+                            move || SharedString::from(t(lang.get(), "provenance.empty")),
+                            None,
+                        )
+                        .into_element();
+                    }
+                    if res_sig.get().is_none() {
+                        return view().into_element();
+                    }
+                    let matched = hits.get();
+                    if matched.is_empty() {
+                        return ui_empty_state(
+                            IconName::Search,
+                            move || SharedString::from(t(lang.get(), "provenance.no_matches")),
+                            "",
+                            None,
+                        )
+                        .into_element();
+                    }
 
                     view()
                         .w_full()
-                        .px_2p5()
-                        .py_2()
+                        .p_1()
                         .flex_col()
                         .gap_1()
-                        .rounded(radius_inset)
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .role(AccessibilityRole::Button)
-                        .label(a11y_label)
-                        .hover(|s| s.bg(move || theme().accent))
-                        .focusable(true)
-                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                        .on_key_down(move |ev: &KeyEvent| {
-                            if matches!(ev.key.as_str(), "Enter" | " ") {
-                                key_jump_state.jump_to_layer_file(layer_idx, key_jump_path.clone());
-                            }
-                        })
-                        .on_press(move || {
-                            jump_state.jump_to_layer_file(layer_idx, jump_path.clone());
-                        })
-                        .child(
+                        .children(matched.into_iter().map(|hit| {
+                            let jump_state = state.clone();
+                            let key_jump_state = state.clone();
+                            let jump_path = hit.path.clone();
+                            let key_jump_path = hit.path.clone();
+                            let layer_idx = hit.layer_index;
+                            let op_kind = match hit.op {
+                                Op::Removed => FileOpKind::Removed,
+                                Op::Modified => FileOpKind::Modified,
+                                Op::None | Op::Added => FileOpKind::Added,
+                            };
+                            let layer_badge = format!("#{:02}", layer_idx + 1);
+                            let size_str = format_bytes(hit.size);
+                            let cmd_preview = hit.layer_cmd;
+                            let a11y_label = format!("{layer_badge} {}", hit.path);
+
                             view()
                                 .w_full()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
+                                .px_2p5()
+                                .py_2()
+                                .flex_col()
+                                .gap_1()
+                                .rounded(radius_inset)
+                                .border_1()
+                                .border_color(move || theme().border)
+                                .role(AccessibilityRole::Button)
+                                .label(a11y_label)
+                                .hover(|s| s.bg(move || theme().accent))
+                                .focusable(true)
+                                .focus_visible(|s| {
+                                    s.outline(px(2.0)).outline_color(move || theme().ring)
+                                })
+                                .on_key_down(move |ev: &KeyEvent| {
+                                    if matches!(ev.key.as_str(), "Enter" | " ") {
+                                        key_jump_state
+                                            .jump_to_layer_file(layer_idx, key_jump_path.clone());
+                                    }
+                                })
+                                .on_press(move || {
+                                    jump_state.jump_to_layer_file(layer_idx, jump_path.clone());
+                                })
                                 .child(
                                     view()
-                                        .flex_1()
-                                        .min_w(px(0.0))
+                                        .w_full()
                                         .flex_row()
                                         .items_center()
+                                        .justify_between()
                                         .gap_2()
-                                        .child(ui_badge(layer_badge, BadgeTone::Neutral))
-                                        .child(ui_status_badge(op_kind))
                                         .child(
-                                            text(hit.path)
+                                            view()
                                                 .flex_1()
                                                 .min_w(px(0.0))
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(ui_badge(layer_badge, BadgeTone::Neutral))
+                                                .child(ui_status_badge(op_kind))
+                                                .child(
+                                                    text(hit.path)
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .text_xs()
+                                                        .font_family(font_mono_family())
+                                                        .number_of_lines(1)
+                                                        .text_color(move || theme().foreground),
+                                                ),
+                                        )
+                                        .child(
+                                            text(size_str)
                                                 .text_xs()
                                                 .font_family(font_mono_family())
-                                                .number_of_lines(1)
-                                                .text_color(move || theme().foreground),
+                                                .tabular_nums()
+                                                .text_color(move || theme().muted_foreground),
                                         ),
                                 )
-                                .child(
-                                    text(size_str)
-                                        .text_xs()
-                                        .font_family(font_mono_family())
-                                        .tabular_nums()
-                                        .text_color(move || theme().muted_foreground),
-                                ),
-                        )
-                        .when(!cmd_preview.is_empty(), |col| {
-                            col.child(
-                                text(cmd_preview)
-                                    .text_xs()
-                                    .font_family(font_mono_family())
-                                    .number_of_lines(1)
-                                    .text_color(text_tertiary),
-                            )
-                        })
-                }))
-                .into_element()
-        })))
+                                .when(!cmd_preview.is_empty(), |col| {
+                                    col.child(
+                                        text(cmd_preview)
+                                            .text_xs()
+                                            .font_family(font_mono_family())
+                                            .number_of_lines(1)
+                                            .text_color(text_tertiary),
+                                    )
+                                })
+                        }))
+                        .into_element()
+                })),
+        )
 }
 
 #[cfg(test)]

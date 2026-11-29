@@ -383,73 +383,79 @@ fn metric_ribbon(
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            view()
+            scroll()
+                .horizontal()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .overflow_hidden()
-                .child(metric_pair(
-                    move || SharedString::from(t(lang.get(), "kpi.efficiency")),
+                .h_full()
+                .child(
                     view()
+                        .h_full()
                         .flex_row()
                         .items_center()
-                        .gap_1()
-                        .child(ui_icon(score_icon, px(13.0), score_color))
-                        .child(
-                            text(format!("{score}%"))
-                                .text_xs()
-                                .font_family(font_mono_family())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .tabular_nums()
-                                .text_color(score_color),
-                        ),
-                ))
-                .child(metric_divider())
-                .child(metric_mono_pair(
-                    move || SharedString::from(t(lang.get(), "kpi.image_size")),
-                    format_bytes(res.total_size),
-                ))
-                .child(metric_divider())
-                .child(metric_mono_pair(
-                    move || SharedString::from(t(lang.get(), "kpi.compressed")),
-                    format_bytes(res.size),
-                ))
-                .child(metric_divider())
-                .child(metric_pair(
-                    move || SharedString::from(t(lang.get(), "kpi.wasted")),
-                    text(if has_waste {
-                        format!("{} ({wasted_pct})", format_bytes(wasted_size))
-                    } else {
-                        "0 B".to_owned()
-                    })
-                    .text_xs()
-                    .font_family(font_mono_family())
-                    .font_weight(FontWeight::MEDIUM)
-                    .tabular_nums()
-                    .text_color(move || {
-                        if has_waste {
-                            warning()
-                        } else {
-                            theme().foreground
-                        }
-                    }),
-                ))
-                .child(when(
-                    move || has_base_os && show_compact_os.get(),
-                    move || {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .child(metric_divider())
-                            .child(metric_mono_pair(
-                                move || SharedString::from(t(lang.get(), "kpi.base_os")),
-                                compact_os.clone(),
-                            ))
-                    },
-                )),
+                        .gap_3()
+                        .child(metric_pair(
+                            move || SharedString::from(t(lang.get(), "kpi.efficiency")),
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(ui_icon(score_icon, px(13.0), score_color))
+                                .child(
+                                    text(format!("{score}%"))
+                                        .text_xs()
+                                        .font_family(font_mono_family())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .tabular_nums()
+                                        .text_color(score_color),
+                                ),
+                        ))
+                        .child(metric_divider())
+                        .child(metric_mono_pair(
+                            move || SharedString::from(t(lang.get(), "kpi.image_size")),
+                            format_bytes(res.total_size),
+                        ))
+                        .child(metric_divider())
+                        .child(metric_mono_pair(
+                            move || SharedString::from(t(lang.get(), "kpi.compressed")),
+                            format_bytes(res.size),
+                        ))
+                        .child(metric_divider())
+                        .child(metric_pair(
+                            move || SharedString::from(t(lang.get(), "kpi.wasted")),
+                            text(if has_waste {
+                                format!("{} ({wasted_pct})", format_bytes(wasted_size))
+                            } else {
+                                "0 B".to_owned()
+                            })
+                            .text_xs()
+                            .font_family(font_mono_family())
+                            .font_weight(FontWeight::MEDIUM)
+                            .tabular_nums()
+                            .text_color(move || {
+                                if has_waste {
+                                    warning()
+                                } else {
+                                    theme().foreground
+                                }
+                            }),
+                        ))
+                        .child(when(
+                            move || has_base_os && show_compact_os.get(),
+                            move || {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_3()
+                                    .flex_shrink_0()
+                                    .child(metric_divider())
+                                    .child(metric_mono_pair(
+                                        move || SharedString::from(t(lang.get(), "kpi.base_os")),
+                                        compact_os.clone(),
+                                    ))
+                            },
+                        )),
+                ),
         )
         .child(
             view()
@@ -601,6 +607,7 @@ fn metric_pair(
         .flex_row()
         .items_center()
         .gap_1p5()
+        .flex_shrink_0()
         .child(
             text(label)
                 .text_xs()
@@ -635,6 +642,7 @@ fn right_workspace(
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
+        .overflow_hidden()
         .flex_col()
         .bg(move || theme().background)
         .child(dynamic(move || match active_tab.get() {
