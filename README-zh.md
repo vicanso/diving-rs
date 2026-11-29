@@ -10,7 +10,7 @@
 
 以原生 Rust 桌面端 **Diving Desktop** 为核心（基于 [NSH](https://nsh.dev)，无 Electron 与内嵌浏览器开销），支持 macOS、Windows 与 Linux，同时提供独立 CLI/TUI、Web/MCP 服务、CI 卡口与 `diving-core` Rust 库。**无需 Docker daemon 即可直接分析。**
 
-![Diving Desktop 检视工作台](./assets/desktop-inspector.png)
+https://github.com/user-attachments/assets/fd78f12f-468c-4c63-9b37-f8e23ee5762d
 
 ## 为什么选择 diving
 
@@ -24,7 +24,10 @@
 
 ## Diving Desktop 界面导览
 
-1. **镜像层时间线（`#N→1`）、虚拟文件树与指令检视器** *(如上图)* —— 默认按上层优先（`#N→1`，可切换 `#1→N`）展示，支持镜像层过滤（`全部` / `含文件` / `> 1 MB`）、`+`/`~`/`−` 变更标记、文件大小与关键字过滤，以及自动格式化 Dockerfile 构建指令（支持 `换行` / `原始` 切换）。
+1. **镜像层时间线（`#N→1`）、虚拟文件树与指令检视器** —— 默认按上层优先（`#N→1`，可切换 `#1→N`）展示，支持镜像层过滤（`全部` / `含文件` / `> 1 MB`）、`+`/`~`/`−` 变更标记、文件大小与关键字过滤，以及自动格式化 Dockerfile 构建指令（支持 `换行` / `原始` 切换）：
+
+![Diving Desktop 检视工作台](./assets/desktop-inspector.png)
+
 2. **丰富文件预览与压缩代码自动格式化** —— 直接内嵌预览光栅图片（PNG、JPEG、GIF、WebP、BMP、ICO、AVIF、TIFF）、SVG、嵌套压缩包（TAR、ZIP、JAR、APK）、结构化二进制（ELF、Wasm、SQLite、Mach-O、Java `.class`、字体、PDF）、媒体容器头信息与十六进制视图；针对压缩版 JSON、JS/TS/JSX/TSX、CSS、HTML/XML 自动美化排版，并支持 **格式化 / 原始** 一键切换：
 
 ![丰富文件预览](./assets/desktop-preview.png)

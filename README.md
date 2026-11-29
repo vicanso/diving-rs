@@ -10,7 +10,7 @@
 
 Meet **Diving Desktop**, a fast native Rust app built on [NSH](https://nsh.dev) (zero Electron, zero browser overhead) for macOS, Windows, and Linux — paired with a standalone CLI/TUI, Web/MCP server, CI gate, and `diving-core` Rust library. **No Docker daemon required.**
 
-![Diving Desktop Inspector](./assets/desktop-inspector.png)
+https://github.com/user-attachments/assets/fd78f12f-468c-4c63-9b37-f8e23ee5762d
 
 ## Why diving
 
@@ -24,7 +24,10 @@ Meet **Diving Desktop**, a fast native Rust app built on [NSH](https://nsh.dev) 
 
 ## Diving Desktop Tour
 
-1. **Layer Timeline (`#N→1`), Virtual File Tree & Command Inspector** *(shown above)* — opens with the newest layer first (`#N→1`, toggleable to `#1→N`), layer filters (`All`, `Files`, `> 1 MB`), `+`/`~`/`−` op badges, size/keyword filters, and an auto-formatted Dockerfile **Command Inspector** (`Wrap` / `Raw` toggles).
+1. **Layer Timeline (`#N→1`), Virtual File Tree & Command Inspector** — opens with the newest layer first (`#N→1`, toggleable to `#1→N`), layer filters (`All`, `Files`, `> 1 MB`), `+`/`~`/`−` op badges, size/keyword filters, and an auto-formatted Dockerfile **Command Inspector** (`Wrap` / `Raw` toggles):
+
+![Diving Desktop Inspector](./assets/desktop-inspector.png)
+
 2. **Rich File Preview & Auto-Formatted Code** — inspect raster images (PNG, JPEG, GIF, WebP, BMP, ICO, AVIF, TIFF), SVG, nested archives (TAR, ZIP, JAR, APK), structured binaries (ELF, Wasm, SQLite, Mach-O, Java `.class`, fonts, PDF), media headers, and hex dumps, plus automatic formatting for minified JSON, JS/TS/JSX/TSX, CSS, and HTML/XML with a **Formatted / Raw** toggle:
 
 ![Rich File Preview](./assets/desktop-preview.png)
