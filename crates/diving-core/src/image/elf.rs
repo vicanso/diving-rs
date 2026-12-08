@@ -1,35 +1,45 @@
 //! Runtime-compatibility analyzer.
 
-use super::layer::{get_file_content_from_layer, normalize_tar_path};
+use super::layer::{get_file_content_from_layer, normalize_tar_path, IO_BUF_SIZE};
 use super::oci_image::ImageConfig;
-use crate::store::{touch_blob_times, CacheStore};
-use diving_model::{final_filesystem, FileTreeItem, FinalFile, ImageLayer, Op};
+use crate::store::{
+    read_probe_cache, touch_blob_times, write_probe_cache, CacheStore, CachedProbeData,
+};
+use diving_model::{FileTreeItem, ImageLayer, Op};
 pub use diving_model::{RuntimeCompat, UnstrippedBinary};
 use goblin::container::Ctx;
 use goblin::elf::section_header::{SectionHeader, SHT_NOBITS};
 use goblin::elf::Elf;
 use goblin::strtab::Strtab;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
 
-const MIN_STRIP_CANDIDATE_BYTES: u64 = 1024 * 1024;
+pub(crate) const MIN_STRIP_CANDIDATE_BYTES: u64 = 1024 * 1024;
 const MAX_STRIP_CANDIDATES: usize = 40;
 pub(crate) const MAX_STRIP_CANDIDATE_BYTES: u64 = 512 * 1024 * 1024;
-const MIN_STRIP_SAVINGS: u64 = 256 * 1024;
+pub(crate) const MIN_STRIP_SAVINGS: u64 = 256 * 1024;
 
-fn is_executable(mode: &str) -> bool {
-    let c: Vec<char> = mode.chars().collect();
-    c.len() >= 10 && [3, 6, 9].iter().any(|&i| matches!(c[i], 'x' | 's' | 't'))
+pub(crate) fn is_executable_bits(mode: u32) -> bool {
+    (mode & 0o111) != 0
 }
 
-fn is_shared_object(path: &str) -> bool {
+fn is_executable(mode: &str) -> bool {
+    let b = mode.as_bytes();
+    b.len() >= 10
+        && [3, 6, 9]
+            .iter()
+            .any(|&i| matches!(b[i], b'x' | b's' | b't'))
+}
+
+pub(crate) fn is_shared_object(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.ends_with(".so") || name.contains(".so.")
 }
 
-fn strip_savings(bytes: &[u8]) -> Option<(u64, u64)> {
+pub(crate) fn strip_savings(bytes: &[u8]) -> Option<(u64, u64)> {
     let header = Elf::parse_header(bytes).ok()?;
     let ctx = Ctx {
         container: header.container().ok()?,
@@ -52,24 +62,66 @@ fn strip_savings(bytes: &[u8]) -> Option<(u64, u64)> {
     Some((debug, symbols))
 }
 
+fn path_is_same_or_under(path: &str, dir: &str) -> bool {
+    path == dir
+        || (path.len() > dir.len() && path.as_bytes()[dir.len()] == b'/' && path.starts_with(dir))
+}
+
+fn collect_unstripped_layer_events(
+    items: &[FileTreeItem],
+    path_buf: &mut String,
+    layer: usize,
+    candidates: &mut FxHashMap<String, (u64, usize)>,
+) {
+    for item in items {
+        let saved = path_buf.len();
+        let is_root_dot = saved == 0 && item.name == ".";
+        if !is_root_dot && !item.name.is_empty() {
+            if saved > 0 {
+                path_buf.push('/');
+            }
+            path_buf.push_str(&item.name);
+        }
+        if item.op == Op::Removed && !path_buf.is_empty() {
+            candidates.retain(|k, _| !path_is_same_or_under(k, path_buf.as_str()));
+        }
+        if !item.children.is_empty() {
+            collect_unstripped_layer_events(&item.children, path_buf, layer, candidates);
+        } else if !path_buf.is_empty() && item.op != Op::Removed {
+            let is_cand = (MIN_STRIP_CANDIDATE_BYTES..=MAX_STRIP_CANDIDATE_BYTES)
+                .contains(&item.size)
+                && item.link.is_empty()
+                && item.mode.starts_with('-')
+                && (is_executable(&item.mode) || is_shared_object(path_buf.as_str()));
+            if is_cand {
+                candidates.insert(path_buf.clone(), (item.size, layer));
+            } else if candidates.contains_key(path_buf.as_str()) {
+                candidates.remove(path_buf.as_str());
+            }
+        }
+        path_buf.truncate(saved);
+    }
+}
+
 pub(crate) fn unstripped_candidates(
     file_tree_list: &[Vec<FileTreeItem>],
 ) -> HashMap<usize, HashSet<String>> {
-    let mut candidates: Vec<(String, FinalFile)> = final_filesystem(file_tree_list)
+    let mut final_cands: FxHashMap<String, (u64, usize)> = FxHashMap::default();
+    let mut path_buf = String::with_capacity(128);
+    for (layer, tree) in file_tree_list.iter().enumerate() {
+        path_buf.clear();
+        collect_unstripped_layer_events(tree, &mut path_buf, layer, &mut final_cands);
+    }
+    let mut candidates: Vec<(String, u64, usize)> = final_cands
         .into_iter()
-        .filter(|(path, file)| {
-            (MIN_STRIP_CANDIDATE_BYTES..=MAX_STRIP_CANDIDATE_BYTES).contains(&file.size)
-                && file.link.is_empty()
-                && file.mode.starts_with('-')
-                && (is_executable(&file.mode) || is_shared_object(path))
-        })
+        .map(|(p, (sz, l))| (p, sz, l))
         .collect();
-    candidates.sort_by_key(|(_, file)| Reverse(file.size));
+    candidates.sort_by_key(|(_, sz, _)| Reverse(*sz));
     candidates.truncate(MAX_STRIP_CANDIDATES);
 
     let mut by_layer: HashMap<usize, HashSet<String>> = HashMap::new();
-    for (path, file) in &candidates {
-        by_layer.entry(file.layer).or_default().insert(path.clone());
+    for (path, _, layer) in candidates {
+        by_layer.entry(layer).or_default().insert(path);
     }
     by_layer
 }
@@ -94,8 +146,89 @@ pub(crate) fn sort_unstripped_binaries(found: &mut [UnstrippedBinary]) {
 }
 
 const NEEDED_LIBS_CAP: usize = 32;
-const MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_BINARY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CACHED_SCRIPT_BYTES: usize = 64 * 1024;
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// Candidate entrypoint/CMD normalized paths & basenames captured during Pass 1.
+#[derive(Debug, Default)]
+pub(crate) struct EntrypointHints {
+    paths: FxHashSet<String>,
+    basenames: FxHashSet<String>,
+}
+
+impl EntrypointHints {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.basenames.is_empty()
+    }
+
+    pub(crate) fn matches(&self, normalized_path: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        if self.paths.contains(normalized_path) {
+            return true;
+        }
+        let base = normalized_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(normalized_path);
+        self.basenames.contains(base)
+    }
+
+    fn insert_target(&mut self, name: &str, env_path: Option<&str>) {
+        if name.is_empty() {
+            return;
+        }
+        if name.starts_with('/') {
+            let norm = normalize_tar_path(name);
+            if !norm.is_empty() {
+                self.paths.insert(norm.to_string());
+            }
+            return;
+        }
+        let path_env = env_path.unwrap_or(DEFAULT_PATH);
+        for dir in path_env.split(':').filter(|s| !s.is_empty()) {
+            let dir = dir.trim_start_matches('/');
+            if dir.is_empty() {
+                self.paths.insert(name.to_string());
+            } else {
+                self.paths.insert(format!("{dir}/{name}"));
+            }
+        }
+        if !name.contains('/') {
+            self.basenames.insert(name.to_string());
+        }
+    }
+}
+
+pub(crate) fn collect_entrypoint_hints(config: &ImageConfig) -> EntrypointHints {
+    let mut hints = EntrypointHints::default();
+    let Some(extra) = config.config.as_ref() else {
+        return hints;
+    };
+    let entrypoint = extra.entrypoint.as_deref().unwrap_or(&[]);
+    let cmd = extra.cmd.as_deref().unwrap_or(&[]);
+    let env_path = extra
+        .env
+        .as_ref()
+        .and_then(|envs| envs.iter().find_map(|e| e.strip_prefix("PATH=")));
+    if let Some(first) = entrypoint.iter().chain(cmd.iter()).find(|s| !s.is_empty()) {
+        hints.insert_target(first, env_path);
+    }
+    if entrypoint.iter().any(|s| !s.is_empty()) {
+        if let Some(cmd_first) = cmd.iter().find(|s| !s.is_empty()) {
+            hints.insert_target(cmd_first, env_path);
+        }
+    }
+    hints
+}
+
+enum ProbePayload {
+    Elf(ParsedElf),
+    Script(Vec<u8>),
+    NonElf,
+}
 
 pub(crate) fn analyze_runtime_compat(
     config: &ImageConfig,
@@ -103,6 +236,7 @@ pub(crate) fn analyze_runtime_compat(
     file_tree_list: &[Vec<FileTreeItem>],
     base_os: &str,
     store: &CacheStore,
+    preloaded: &FxHashMap<(usize, String), Vec<u8>>,
 ) -> Option<RuntimeCompat> {
     let extra = config.config.as_ref()?;
     let entrypoint = extra.entrypoint.as_deref().unwrap_or(&[]);
@@ -125,15 +259,22 @@ pub(crate) fn analyze_runtime_compat(
             .find_map(|e| e.strip_prefix("PATH=").map(|s| s.to_string()))
     });
 
-    let probe1 = probe_binary(&first, env_path.as_deref(), file_tree_list, layers, store)?;
+    let probe1 = probe_binary(
+        &first,
+        env_path.as_deref(),
+        file_tree_list,
+        layers,
+        store,
+        preloaded,
+    )?;
     let Probe {
         path: orig_path,
-        bytes: orig_bytes,
+        payload: orig_payload,
     } = probe1;
 
-    let (final_path, final_bytes, wrapper) = match orig_bytes {
-        Some(bytes) if Elf::parse(&bytes).is_ok() => (orig_path, Some(bytes), None),
-        Some(bytes) => {
+    let (final_path, final_elf, wrapper) = match orig_payload {
+        Some(ProbePayload::Elf(info)) => (orig_path, Some(info), None),
+        Some(ProbePayload::Script(bytes)) => {
             let candidate = parse_exec_target(&bytes, cmd_first.as_deref()).or_else(|| {
                 cmd_first
                     .as_deref()
@@ -141,18 +282,25 @@ pub(crate) fn analyze_runtime_compat(
                     .map(|s| s.to_string())
             });
             if let Some(target) = candidate {
-                match probe_binary(&target, env_path.as_deref(), file_tree_list, layers, store) {
+                match probe_binary(
+                    &target,
+                    env_path.as_deref(),
+                    file_tree_list,
+                    layers,
+                    store,
+                    preloaded,
+                ) {
                     Some(Probe {
                         path: p2,
-                        bytes: Some(b2),
-                    }) => (p2, Some(b2), Some(orig_path)),
-                    _ => (orig_path, Some(bytes), None),
+                        payload: Some(ProbePayload::Elf(info2)),
+                    }) => (p2, Some(info2), Some(orig_path)),
+                    _ => (orig_path, None, None),
                 }
             } else {
-                (orig_path, Some(bytes), None)
+                (orig_path, None, None)
             }
         }
-        None => (orig_path, None, None),
+        Some(ProbePayload::NonElf) | None => (orig_path, None, None),
     };
 
     let display_entry = match wrapper {
@@ -160,14 +308,13 @@ pub(crate) fn analyze_runtime_compat(
         _ => final_path,
     };
 
-    let Some(bytes) = final_bytes else {
+    let Some(info) = final_elf else {
         return Some(RuntimeCompat {
             entrypoint: display_entry,
             ..Default::default()
         });
     };
 
-    let info = parse_elf(&bytes).unwrap_or_default();
     let os_glibc = glibc_version_for_os(base_os);
     let os_glibc_str = os_glibc
         .map(|(a, b)| format!("{a}.{b}"))
@@ -197,7 +344,7 @@ struct EntryHit {
 
 struct Probe {
     path: String,
-    bytes: Option<Vec<u8>>,
+    payload: Option<ProbePayload>,
 }
 
 fn probe_binary(
@@ -206,6 +353,7 @@ fn probe_binary(
     file_tree_list: &[Vec<FileTreeItem>],
     layers: &[ImageLayer],
     store: &CacheStore,
+    preloaded: &FxHashMap<(usize, String), Vec<u8>>,
 ) -> Option<Probe> {
     let mut candidates: Vec<String> = Vec::new();
     if name.starts_with('/') {
@@ -223,19 +371,19 @@ fn probe_binary(
     }
     for cand in &candidates {
         if let Some(hit) = locate_file_in_layers(cand, file_tree_list) {
-            let bytes = read_binary_bytes(&hit.path, hit.layer_index, layers, store);
+            let payload = read_probe_payload(&hit.path, hit.layer_index, layers, store, preloaded);
             return Some(Probe {
                 path: hit.path,
-                bytes,
+                payload,
             });
         }
     }
     if !name.contains('/') {
         if let Some(hit) = find_by_basename(name, file_tree_list) {
-            let bytes = read_binary_bytes(&hit.path, hit.layer_index, layers, store);
+            let payload = read_probe_payload(&hit.path, hit.layer_index, layers, store, preloaded);
             return Some(Probe {
                 path: hit.path,
-                bytes,
+                payload,
             });
         }
     }
@@ -373,15 +521,79 @@ fn resolve_link(from: &str, link: &str) -> String {
     dir.join("/")
 }
 
-fn read_binary_bytes(
+fn classify_bytes(bytes: &[u8]) -> ProbePayload {
+    if bytes.starts_with(b"\x7fELF") {
+        if let Some(elf) = parse_elf(bytes) {
+            return ProbePayload::Elf(elf);
+        }
+        return ProbePayload::NonElf;
+    }
+    if bytes.len() <= MAX_CACHED_SCRIPT_BYTES {
+        ProbePayload::Script(bytes.to_vec())
+    } else {
+        ProbePayload::NonElf
+    }
+}
+
+fn to_cached_probe(payload: &ProbePayload) -> CachedProbeData {
+    match payload {
+        ProbePayload::Elf(info) => CachedProbeData::Elf {
+            libc: info.libc.clone(),
+            required_glibc: info.required_glibc.clone(),
+            needed_libs: info.needed_libs.clone(),
+        },
+        ProbePayload::Script(bytes) => CachedProbeData::Script(bytes.clone()),
+        ProbePayload::NonElf => CachedProbeData::NonElf,
+    }
+}
+
+fn from_cached_probe(cached: CachedProbeData) -> ProbePayload {
+    match cached {
+        CachedProbeData::Elf {
+            libc,
+            required_glibc,
+            needed_libs,
+        } => ProbePayload::Elf(ParsedElf {
+            libc,
+            required_glibc,
+            needed_libs,
+        }),
+        CachedProbeData::Script(bytes) => ProbePayload::Script(bytes),
+        CachedProbeData::NonElf => ProbePayload::NonElf,
+    }
+}
+
+fn read_probe_payload(
     path: &str,
     starting_layer: usize,
     layers: &[ImageLayer],
     store: &CacheStore,
-) -> Option<Vec<u8>> {
+    preloaded: &FxHashMap<(usize, String), Vec<u8>>,
+) -> Option<ProbePayload> {
+    let path_owned = path.to_string();
     for layer_idx in (0..=starting_layer).rev() {
+        if let Some(bytes) = preloaded.get(&(layer_idx, path_owned.clone())) {
+            if !bytes.is_empty() {
+                let payload = classify_bytes(bytes);
+                if let Some(layer) = layers.get(layer_idx).filter(|l| !l.digest.is_empty()) {
+                    write_probe_cache(store, &layer.digest, path, &to_cached_probe(&payload));
+                }
+                return Some(payload);
+            }
+        }
+        let Some(layer) = layers.get(layer_idx) else {
+            continue;
+        };
+        if layer.digest.is_empty() {
+            continue;
+        }
+        if let Some(cached) = read_probe_cache(store, &layer.digest, path) {
+            return Some(from_cached_probe(cached));
+        }
         if let Some(bytes) = read_from_layer(path, layer_idx, layers, store) {
-            return Some(bytes);
+            let payload = classify_bytes(&bytes);
+            write_probe_cache(store, &layer.digest, path, &to_cached_probe(&payload));
+            return Some(payload);
         }
     }
     None
@@ -400,7 +612,7 @@ fn read_from_layer(
     let blob = store.blob_path(&layer.digest);
     let file = File::open(&blob).ok()?;
     touch_blob_times(&blob);
-    let reader = BufReader::new(file);
+    let reader = BufReader::with_capacity(IO_BUF_SIZE, file);
     let bytes =
         get_file_content_from_layer(reader, &layer.media_type, path, MAX_BINARY_BYTES as u64)
             .ok()?;

@@ -23,61 +23,103 @@ pub fn has_path_frag(path: &str, frag: &str) -> bool {
 /// Package-manager cache paths that should not ship in production images.
 #[doc(hidden)]
 pub fn is_pkg_cache(path: &str) -> bool {
-    if path.starts_with("var/cache/apt/")
-        || path.starts_with("var/lib/apt/lists/")
-        || path.starts_with("var/cache/apk/")
-        || path.starts_with("var/cache/yum/")
-        || path.starts_with("var/cache/dnf/")
-        || path.starts_with("var/cache/pacman/")
-        || path.starts_with("var/cache/zypp/")
-    {
-        return true;
+    let bytes = path.as_bytes();
+    match bytes.first().copied() {
+        Some(b'v')
+            if path.starts_with("var/cache/apt/")
+                || path.starts_with("var/lib/apt/lists/")
+                || path.starts_with("var/cache/apk/")
+                || path.starts_with("var/cache/yum/")
+                || path.starts_with("var/cache/dnf/")
+                || path.starts_with("var/cache/pacman/")
+                || path.starts_with("var/cache/zypp/") =>
+        {
+            return true;
+        }
+        Some(b'u')
+            if path.starts_with("usr/local/bundle/cache/")
+                || path.starts_with("usr/local/cargo/registry/") =>
+        {
+            return true;
+        }
+        Some(b'o') if path.starts_with("opt/conda/pkgs/") => {
+            return true;
+        }
+        _ => {}
     }
-    const LANG_CACHE_FRAGS: &[&str] = &[
-        ".cache/pip/",
-        ".cache/uv/",
-        ".cache/pypoetry/cache/",
-        ".cache/pypoetry/artifacts/",
-        ".npm/_cacache/",
-        ".cache/yarn/",
-        ".yarn/cache/",
-        ".cache/go-build/",
-        "go/pkg/mod/cache/",
-        ".cargo/registry/",
-        ".cargo/git/db/",
-        ".composer/cache/",
-        ".gem/cache/",
-    ];
-    if LANG_CACHE_FRAGS.iter().any(|f| has_path_frag(path, f)) {
-        return true;
+
+    let mut start = 0usize;
+    while start < path.len() {
+        let rest = &path[start..];
+        match rest.as_bytes()[0] {
+            b'.' => {
+                if let Some(after) = rest.strip_prefix(".cache/") {
+                    if after.starts_with("pip/")
+                        || after.starts_with("uv/")
+                        || after.starts_with("pypoetry/cache/")
+                        || after.starts_with("pypoetry/artifacts/")
+                        || after.starts_with("yarn/")
+                        || after.starts_with("go-build/")
+                    {
+                        return true;
+                    }
+                } else if let Some(after) = rest.strip_prefix(".cargo/") {
+                    if after.starts_with("registry/") || after.starts_with("git/db/") {
+                        return true;
+                    }
+                } else if rest.starts_with(".npm/_cacache/")
+                    || rest.starts_with(".yarn/cache/")
+                    || rest.starts_with(".composer/cache/")
+                    || rest.starts_with(".gem/cache/")
+                {
+                    return true;
+                }
+            }
+            b'g' if rest.starts_with("go/pkg/mod/cache/") => return true,
+            _ => {}
+        }
+        let Some(slash) = rest.find('/') else {
+            break;
+        };
+        start += slash + 1;
     }
-    path.starts_with("usr/local/bundle/cache/")
-        || path.starts_with("usr/local/cargo/registry/")
-        || path.starts_with("opt/conda/pkgs/")
+    false
 }
 
 /// Development / build artifacts that are usually dead weight in runtime images.
 #[doc(hidden)]
 pub fn is_dev_artifact(path: &str) -> bool {
-    const FRAGS: &[&str] = &[
-        "node_modules/.cache/",
-        ".git/",
-        "target/debug/",
-        "__pycache__/",
-        ".gradle/",
-        ".m2/",
-        ".pytest_cache/",
-        ".mypy_cache/",
-        ".ruff_cache/",
-        ".tox/",
-        ".next/cache/",
-        ".nuxt/cache/",
-        ".angular/cache/",
-        ".parcel-cache/",
-        ".ipynb_checkpoints/",
-        ".eslintcache",
-    ];
-    FRAGS.iter().any(|f| has_path_frag(path, f))
+    let mut start = 0usize;
+    while start < path.len() {
+        let rest = &path[start..];
+        match rest.as_bytes()[0] {
+            b'.' if rest.starts_with(".git/")
+                || rest.starts_with(".gradle/")
+                || rest.starts_with(".m2/")
+                || rest.starts_with(".pytest_cache/")
+                || rest.starts_with(".mypy_cache/")
+                || rest.starts_with(".ruff_cache/")
+                || rest.starts_with(".tox/")
+                || rest.starts_with(".next/cache/")
+                || rest.starts_with(".nuxt/cache/")
+                || rest.starts_with(".angular/cache/")
+                || rest.starts_with(".parcel-cache/")
+                || rest.starts_with(".ipynb_checkpoints/")
+                || rest.starts_with(".eslintcache") =>
+            {
+                return true;
+            }
+            b'n' if rest.starts_with("node_modules/.cache/") => return true,
+            b't' if rest.starts_with("target/debug/") => return true,
+            b'_' if rest.starts_with("__pycache__/") => return true,
+            _ => {}
+        }
+        let Some(slash) = rest.find('/') else {
+            break;
+        };
+        start += slash + 1;
+    }
+    false
 }
 
 /// Whether a `USER` config value resolves to UID 0 (`""`, `"root"`, `"0"`,
@@ -259,6 +301,12 @@ mod tests {
         assert!(is_dev_artifact(".eslintcache"));
         assert!(!is_dev_artifact("web/.next/server/pages/index.js"));
         assert!(!is_dev_artifact("usr/lib/foo.so"));
+        assert!(!is_dev_artifact("app/not.git/config"));
+        assert!(!is_dev_artifact("app/my_target/debug/bin"));
+        assert!(is_pkg_cache("root/.cache/pip/wheel.whl"));
+        assert!(is_pkg_cache("home/u/go/pkg/mod/cache/download/a"));
+        assert!(!is_pkg_cache("home/u/ago/pkg/mod/cache/a"));
+        assert!(!is_pkg_cache("home/u/my.cache/pip/a"));
     }
 
     #[test]

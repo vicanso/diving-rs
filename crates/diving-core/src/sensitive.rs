@@ -6,6 +6,11 @@
 use crate::error::{Error, Result};
 use diving_model::heuristics::has_path_frag;
 use glob::{MatchOptions, Pattern};
+use memchr::memchr;
+use memchr::memmem::Finder;
+use std::borrow::Cow;
+use std::str::from_utf8;
+use std::sync::OnceLock;
 
 const GLOB_OPTS: MatchOptions = MatchOptions {
     case_sensitive: false,
@@ -131,6 +136,14 @@ impl SensitivePatterns {
     }
 }
 
+fn to_ascii_lower_cow(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
 fn is_public_ca_store(pl: &str, fl: &str) -> bool {
     const CA_DIRS: &[&str] = &[
         "etc/ssl/certs/",
@@ -170,37 +183,44 @@ fn is_public_ca_store(pl: &str, fl: &str) -> bool {
 /// Check whether a file path looks like a sensitive/secret file.
 /// Returns a short description of the risk, or None if not sensitive.
 pub(crate) fn is_sensitive_file(path: &str) -> Option<&'static str> {
+    if path.is_empty() {
+        return None;
+    }
     let filename = path.rsplit('/').next().unwrap_or(path);
-    let fl = filename.to_lowercase();
-    let pl = path.to_lowercase();
+    let fl_cow = to_ascii_lower_cow(filename);
+    let fl = fl_cow.as_ref();
 
     if fl == ".env" || fl.starts_with(".env.") || fl.ends_with(".env") {
         return Some(".env file");
     }
     if matches!(
-        fl.as_str(),
+        fl,
         "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" | "id_ecdsa_sk" | "id_ed25519_sk"
     ) {
         return Some("SSH private key");
     }
-    if pl.contains("/.aws/credentials") {
+    if fl == "credentials" && contains_ignore_ascii_case(path, "/.aws/credentials") {
         return Some("AWS credentials");
     }
-    if is_public_ca_store(&pl, &fl) {
-        return None;
-    }
-    if fl.ends_with(".pem")
+    let maybe_key_or_cert = fl.ends_with(".pem")
         || fl.ends_with(".p12")
         || fl.ends_with(".pfx")
         || fl.ends_with(".jks")
         || fl.ends_with(".keystore")
-    {
-        return Some("Private key / certificate");
+        || fl.ends_with(".key");
+    if maybe_key_or_cert {
+        let pl_cow = to_ascii_lower_cow(path);
+        let pl = pl_cow.as_ref();
+        if is_public_ca_store(pl, fl) {
+            return None;
+        }
+        if fl.ends_with(".key") && pl.contains("/node_modules/") {
+            // Public/test keys inside node_modules are ignored; fall through to remaining checks.
+        } else {
+            return Some("Private key / certificate");
+        }
     }
-    if fl.ends_with(".key") && !pl.contains("/node_modules/") {
-        return Some("Private key / certificate");
-    }
-    if pl.ends_with(".docker/config.json") {
+    if fl == "config.json" && ends_with_ignore_ascii_case(path, ".docker/config.json") {
         return Some("Docker registry credentials");
     }
     if fl == ".netrc" || fl == ".git-credentials" {
@@ -221,14 +241,83 @@ pub(crate) fn is_sensitive_file(path: &str) -> Option<&'static str> {
     if fl == ".htpasswd" {
         return Some("Password file");
     }
-    if pl.starts_with(".git/") || pl.contains("/.git/") {
+    if contains_git_segment_ci(path) {
         return Some(".git directory (SCM history)");
     }
     None
 }
 
+fn contains_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle_lower.as_bytes();
+    if hb.len() < nb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+fn contains_git_segment_ci(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let mut start = 0usize;
+    while start + 5 <= bytes.len() {
+        if bytes[start] == b'.' && bytes[start..start + 5].eq_ignore_ascii_case(b".git/") {
+            return true;
+        }
+        let Some(slash) = memchr(b'/', &bytes[start..]) else {
+            break;
+        };
+        start += slash + 1;
+    }
+    false
+}
+
 /// Maximum file size scanned for inline secrets during the single-pass tar scan (1 MiB).
 pub(crate) const MAX_CONTENT_SECRET_SCAN_BYTES: u64 = 1024 * 1024;
+
+struct SecretFinders {
+    begin_priv: Finder<'static>,
+    end_priv: Finder<'static>,
+    akia: Finder<'static>,
+    asia: Finder<'static>,
+    prefixed: [(Finder<'static>, usize, &'static str); 9],
+}
+
+fn secret_finders() -> &'static SecretFinders {
+    static FINDERS: OnceLock<SecretFinders> = OnceLock::new();
+    FINDERS.get_or_init(|| SecretFinders {
+        begin_priv: Finder::new("-----BEGIN "),
+        end_priv: Finder::new(" PRIVATE KEY-----"),
+        akia: Finder::new("AKIA"),
+        asia: Finder::new("ASIA"),
+        prefixed: [
+            (
+                Finder::new("ghp_"),
+                30,
+                "GitHub personal access token (content)",
+            ),
+            (Finder::new("gho_"), 30, "GitHub OAuth token (content)"),
+            (
+                Finder::new("ghu_"),
+                30,
+                "GitHub user-to-server token (content)",
+            ),
+            (Finder::new("ghs_"), 30, "GitHub server token (content)"),
+            (
+                Finder::new("github_pat_"),
+                20,
+                "GitHub fine-grained token (content)",
+            ),
+            (Finder::new("xoxb-"), 20, "Slack bot token (content)"),
+            (Finder::new("xoxp-"), 20, "Slack user token (content)"),
+            (
+                Finder::new("sk_live_"),
+                16,
+                "Stripe live secret key (content)",
+            ),
+            (Finder::new("AIza"), 35, "Google API key (content)"),
+        ],
+    })
+}
 
 /// Fast pre-filter deciding whether a tar entry is worth reading for content-level
 /// secret scanning (small regular text/config/script files outside system binary dirs).
@@ -237,10 +326,8 @@ pub(crate) fn should_scan_content(path: &str, size: u64) -> bool {
         return false;
     }
     let clean = path.trim_start_matches("./").trim_start_matches('/');
-    let pl = clean.to_ascii_lowercase();
-    if is_public_ca_store(&pl, pl.rsplit('/').next().unwrap_or(&pl)) {
-        return false;
-    }
+    let pl_cow = to_ascii_lower_cow(clean);
+    let pl = pl_cow.as_ref();
     // Skip OS/runtime bulk directories where high-volume static data lives.
     for skip in [
         "usr/share/",
@@ -259,8 +346,11 @@ pub(crate) fn should_scan_content(path: &str, size: u64) -> bool {
             return false;
         }
     }
+    let file = pl.rsplit('/').next().unwrap_or(pl);
+    if is_public_ca_store(pl, file) {
+        return false;
+    }
     // Skip obvious binary / media / archive extensions.
-    let file = pl.rsplit('/').next().unwrap_or(&pl);
     if let Some((_, ext)) = file.rsplit_once('.') {
         if matches!(
             ext,
@@ -313,32 +403,25 @@ pub(crate) fn scan_content_secrets(path: &str, bytes: &[u8]) -> Option<&'static 
     }
     // Reject binary files (NUL byte in prefix).
     let sniff = &bytes[..bytes.len().min(4096)];
-    if sniff.contains(&0) {
+    if memchr(0, sniff).is_some() {
         return None;
     }
-    let text = std::str::from_utf8(bytes).ok()?;
+    let text = from_utf8(bytes).ok()?;
+    let finders = secret_finders();
 
     // 1. PEM private key headers
-    if text.contains("-----BEGIN ") && text.contains(" PRIVATE KEY-----") {
+    if finders.begin_priv.find(bytes).is_some() && finders.end_priv.find(bytes).is_some() {
         return Some("Embedded private key (content)");
     }
 
     // 2. High-confidence provider token prefixes
-    if contains_aws_access_key(text) {
+    if contains_aws_access_key(bytes, &finders.akia)
+        || contains_aws_access_key(bytes, &finders.asia)
+    {
         return Some("AWS Access Key ID (content)");
     }
-    for (prefix, min_tail, reason) in [
-        ("ghp_", 30, "GitHub personal access token (content)"),
-        ("gho_", 30, "GitHub OAuth token (content)"),
-        ("ghu_", 30, "GitHub user-to-server token (content)"),
-        ("ghs_", 30, "GitHub server token (content)"),
-        ("github_pat_", 20, "GitHub fine-grained token (content)"),
-        ("xoxb-", 20, "Slack bot token (content)"),
-        ("xoxp-", 20, "Slack user token (content)"),
-        ("sk_live_", 16, "Stripe live secret key (content)"),
-        ("AIza", 35, "Google API key (content)"),
-    ] {
-        if contains_prefixed_token(text, prefix, min_tail) {
+    for (finder, min_tail, reason) in &finders.prefixed {
+        if contains_prefixed_token(bytes, finder, *min_tail) {
             return Some(reason);
         }
     }
@@ -348,16 +431,17 @@ pub(crate) fn scan_content_secrets(path: &str, bytes: &[u8]) -> Option<&'static 
         .trim_start_matches("./")
         .rsplit('/')
         .next()
-        .unwrap_or(path)
-        .to_ascii_lowercase();
-    let is_config_file = file.starts_with(".env")
-        || file.ends_with(".env")
-        || file.ends_with(".yml")
-        || file.ends_with(".yaml")
-        || file.ends_with(".toml")
-        || file.ends_with(".ini")
-        || file.ends_with(".properties")
-        || file.ends_with(".conf");
+        .unwrap_or(path);
+    let fl_cow = to_ascii_lower_cow(file);
+    let fl = fl_cow.as_ref();
+    let is_config_file = fl.starts_with(".env")
+        || fl.ends_with(".env")
+        || fl.ends_with(".yml")
+        || fl.ends_with(".yaml")
+        || fl.ends_with(".toml")
+        || fl.ends_with(".ini")
+        || fl.ends_with(".properties")
+        || fl.ends_with(".conf");
     if is_config_file && has_hardcoded_secret_assignment(text) {
         return Some("Hardcoded secret assignment (content)");
     }
@@ -365,44 +449,60 @@ pub(crate) fn scan_content_secrets(path: &str, bytes: &[u8]) -> Option<&'static 
     None
 }
 
-fn contains_aws_access_key(text: &str) -> bool {
-    for prefix in ["AKIA", "ASIA"] {
-        let mut rest = text;
-        while let Some(idx) = rest.find(prefix) {
-            let after = &rest[idx + prefix.len()..];
-            let candidate = after.as_bytes();
-            if candidate.len() >= 16
-                && candidate[..16]
-                    .iter()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            {
-                let next_ok = candidate.get(16).is_none_or(|b| !b.is_ascii_alphanumeric());
-                let prev_ok = idx == 0 || !rest.as_bytes()[idx - 1].is_ascii_alphanumeric();
-                if prev_ok && next_ok {
-                    return true;
-                }
+fn contains_aws_access_key(bytes: &[u8], finder: &Finder<'static>) -> bool {
+    let prefix_len = finder.needle().len();
+    let mut offset = 0usize;
+    while let Some(rel) = finder.find(&bytes[offset..]) {
+        let idx = offset + rel;
+        let tail_start = idx + prefix_len;
+        let candidate = &bytes[tail_start..];
+        if candidate.len() >= 16
+            && candidate[..16]
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            let next_ok = candidate.get(16).is_none_or(|b| !b.is_ascii_alphanumeric());
+            let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+            if prev_ok && next_ok {
+                return true;
             }
-            rest = &rest[idx + prefix.len()..];
         }
+        offset = tail_start;
     }
     false
 }
 
-fn contains_prefixed_token(text: &str, prefix: &str, min_tail: usize) -> bool {
-    let mut rest = text;
-    while let Some(idx) = rest.find(prefix) {
-        let prev_ok = idx == 0 || !rest.as_bytes()[idx - 1].is_ascii_alphanumeric();
-        let after = &rest[idx + prefix.len()..];
+fn contains_prefixed_token(bytes: &[u8], finder: &Finder<'static>, min_tail: usize) -> bool {
+    let prefix_len = finder.needle().len();
+    let mut offset = 0usize;
+    while let Some(rel) = finder.find(&bytes[offset..]) {
+        let idx = offset + rel;
+        let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let after = &bytes[idx + prefix_len..];
         let tail_len = after
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_' || **b == b'-')
             .count();
         if prev_ok && tail_len >= min_tail {
             return true;
         }
-        rest = &rest[idx + prefix.len()..];
+        offset = idx + prefix_len;
     }
     false
+}
+
+fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
+    haystack.len() >= suffix.len()
+        && haystack[haystack.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+fn is_sensitive_assignment_key(key: &str) -> bool {
+    ends_with_ignore_ascii_case(key, "_SECRET")
+        || ends_with_ignore_ascii_case(key, "_PASSWORD")
+        || ends_with_ignore_ascii_case(key, "_API_KEY")
+        || ends_with_ignore_ascii_case(key, "_TOKEN")
+        || key.eq_ignore_ascii_case("DATABASE_URL")
+        || key.eq_ignore_ascii_case("AWS_SECRET_ACCESS_KEY")
 }
 
 fn has_hardcoded_secret_assignment(text: &str) -> bool {
@@ -418,15 +518,8 @@ fn has_hardcoded_secret_assignment(text: &str) -> bool {
         let key = raw_key
             .trim()
             .trim_start_matches("export ")
-            .trim_matches(['"', '\''])
-            .to_ascii_uppercase();
-        let sensitive_key = key.ends_with("_SECRET")
-            || key.ends_with("_PASSWORD")
-            || key.ends_with("_API_KEY")
-            || key.ends_with("_TOKEN")
-            || key == "DATABASE_URL"
-            || key == "AWS_SECRET_ACCESS_KEY";
-        if !sensitive_key {
+            .trim_matches(['"', '\'']);
+        if !is_sensitive_assignment_key(key) {
             continue;
         }
         let val = raw_val
@@ -438,11 +531,11 @@ fn has_hardcoded_secret_assignment(text: &str) -> bool {
         if val.len() < 12 {
             continue;
         }
-        let val_lower = val.to_ascii_lowercase();
-        let is_placeholder = val.starts_with('$')
-            || val.starts_with("{{")
-            || val.starts_with('<')
-            || val_lower.contains("changeme")
+        if val.starts_with('$') || val.starts_with("{{") || val.starts_with('<') {
+            continue;
+        }
+        let val_lower = to_ascii_lower_cow(val);
+        let is_placeholder = val_lower.contains("changeme")
             || val_lower.contains("example")
             || val_lower.contains("placeholder")
             || val_lower.contains("your_")

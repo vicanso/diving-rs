@@ -1,5 +1,6 @@
 //! Pure domain computations for layers, virtual file trees, previews, and history.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::Deref;
@@ -409,6 +410,14 @@ fn is_versioned_shared_lib(lower_name: &str) -> bool {
     !ver.is_empty() && ver.bytes().all(|b| b.is_ascii_digit() || b == b'.')
 }
 
+fn to_ascii_lower_cow(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
 /// Classifies a file entry into a [`FileKind`] by symlink status, filename, extension, or mode.
 pub fn classify_file_kind(name: &str, mode: &str, is_symlink: bool) -> FileKind {
     if is_symlink || mode.starts_with('l') {
@@ -416,14 +425,15 @@ pub fn classify_file_kind(name: &str, mode: &str, is_symlink: bool) -> FileKind 
     }
 
     let base = name.rsplit('/').next().unwrap_or(name);
-    let lower = base.to_ascii_lowercase();
+    let lower_cow = to_ascii_lower_cow(base);
+    let lower = lower_cow.as_ref();
 
     if lower == "dockerfile"
         || lower == "containerfile"
         || lower.starts_with("dockerfile.")
         || lower.starts_with("containerfile.")
         || matches!(
-            lower.as_str(),
+            lower,
             "docker-compose.yml" | "docker-compose.yaml" | "compose.yml" | "compose.yaml"
         )
     {
@@ -431,14 +441,14 @@ pub fn classify_file_kind(name: &str, mode: &str, is_symlink: bool) -> FileKind 
     }
 
     if matches!(
-        lower.as_str(),
+        lower,
         "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | "authorized_keys" | "known_hosts"
     ) {
         return FileKind::Key;
     }
 
     if matches!(
-        lower.as_str(),
+        lower,
         ".bashrc"
             | ".bash_profile"
             | ".bash_logout"
@@ -452,7 +462,7 @@ pub fn classify_file_kind(name: &str, mode: &str, is_symlink: bool) -> FileKind 
     }
 
     if matches!(
-        lower.as_str(),
+        lower,
         "makefile"
             | "gnumakefile"
             | "cmakelists.txt"
@@ -480,7 +490,7 @@ pub fn classify_file_kind(name: &str, mode: &str, is_symlink: bool) -> FileKind 
     }
 
     if matches!(
-        lower.as_str(),
+        lower,
         "license"
             | "licence"
             | "copying"
@@ -500,11 +510,11 @@ pub fn classify_file_kind(name: &str, mode: &str, is_symlink: bool) -> FileKind 
         return FileKind::Text;
     }
 
-    if is_versioned_shared_lib(&lower) {
+    if is_versioned_shared_lib(lower) {
         return FileKind::Binary;
     }
 
-    let trimmed = lower.strip_prefix('.').unwrap_or(&lower);
+    let trimmed = lower.strip_prefix('.').unwrap_or(lower);
     if let Some((_, ext)) = trimmed.rsplit_once('.') {
         match ext {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" | "tif"

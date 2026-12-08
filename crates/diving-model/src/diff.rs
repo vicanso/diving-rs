@@ -4,8 +4,10 @@
 
 use bytesize::ByteSize;
 use chrono::DateTime;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use std::cmp::Reverse;
+use std::borrow::Cow;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::i18n::{self, Lang};
@@ -621,13 +623,24 @@ fn change_set<R: Ord, D: Ord>(
     }
 }
 
-fn rec_ids(recs: &[Recommendation]) -> HashSet<&str> {
+fn rec_ids(recs: &[Recommendation]) -> FxHashSet<&str> {
     recs.iter().map(|r| r.id.as_str()).collect()
 }
 
 fn is_executable_mode(mode: &str) -> bool {
-    let c: Vec<char> = mode.chars().collect();
-    c.len() >= 10 && [3, 6, 9].iter().any(|&i| matches!(c[i], 'x' | 's' | 't'))
+    let b = mode.as_bytes();
+    b.len() >= 10
+        && [3, 6, 9]
+            .iter()
+            .any(|&i| matches!(b[i], b'x' | b's' | b't'))
+}
+
+fn to_ascii_lower_cow(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
 }
 
 fn has_script_or_config_ext(lower_name: &str) -> bool {
@@ -670,11 +683,12 @@ fn is_binary_file(path: &str, mode: &str, link: &str) -> bool {
         return false;
     }
     let name = path.rsplit('/').next().unwrap_or(path);
-    let lower = name.to_ascii_lowercase();
-    if has_binary_ext(&lower) {
+    let lower_cow = to_ascii_lower_cow(name);
+    let lower = lower_cow.as_ref();
+    if has_binary_ext(lower) {
         return true;
     }
-    if has_script_or_config_ext(&lower) {
+    if has_script_or_config_ext(lower) {
         return false;
     }
     is_executable_mode(mode) || in_binary_dir(path)
@@ -957,6 +971,28 @@ pub fn diff_images_with_opener<F>(
 where
     F: FnMut(bool, &ImageLayer, &HashSet<String>) -> Option<HashMap<String, String>>,
 {
+    diff_images_with_batch_opener(base, target, opts, blobs_available, |jobs| {
+        jobs.iter()
+            .map(|(is_target, _, layer, paths)| hash_layer(*is_target, layer, paths))
+            .collect()
+    })
+}
+
+/// Compare `target` against `base`, allowing the caller to resolve all equal-size
+/// layer hash batches in parallel.
+#[doc(hidden)]
+pub fn diff_images_with_batch_opener<F>(
+    base: &DockerAnalyzeResult,
+    target: &DockerAnalyzeResult,
+    opts: &DiffOptions,
+    blobs_available: bool,
+    hash_batches: F,
+) -> ImageDiff
+where
+    F: FnOnce(
+        &[(bool, usize, &ImageLayer, HashSet<String>)],
+    ) -> Vec<Option<HashMap<String, String>>>,
+{
     let base_layers_all = file_layers(&base.layers);
     let target_layers_all = file_layers(&target.layers);
     let part = partition_layers(
@@ -976,51 +1012,71 @@ where
     let target_shared_ord = shared_layer_ordinals(&target_layers_all, part.shared);
 
     let mut added = vec![];
+    let mut removed = vec![];
     let mut changed = vec![];
     let mut hash_candidates = vec![];
     let mut skipped_by_cap = 0usize;
-    let mut dirs: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    let mut dirs: FxHashMap<&str, (u64, u64)> = FxHashMap::default();
 
-    for (path, file) in &target_fs {
-        dirs.entry(dir_bucket(path)).or_default().1 += file.size;
-        match base_fs.get(path) {
-            None => added.push(file_change(path, None, Some(file), false)),
-            Some(old)
-                if old.size != file.size || old.mode != file.mode || old.link != file.link =>
-            {
-                changed.push(file_change(path, Some(old), Some(file), false));
+    let mut base_iter = base_fs.iter().peekable();
+    let mut target_iter = target_fs.iter().peekable();
+    loop {
+        match (base_iter.peek(), target_iter.peek()) {
+            (None, None) => break,
+            (Some(&(bp, bf)), None) => {
+                dirs.entry(dir_bucket(bp)).or_default().0 += bf.size;
+                removed.push(file_change(bp, Some(bf), None, false));
+                base_iter.next();
             }
-            Some(old) => {
-                let in_same_shared = matches!(
-                    (base_shared_ord.get(&old.layer), target_shared_ord.get(&file.layer)),
-                    (Some(a), Some(b)) if a == b
-                );
-                if !in_same_shared
-                    && old.size > 0
-                    && old.link.is_empty()
-                    && file.link.is_empty()
-                    && !old.mode.starts_with('d')
-                    && !old.mode.starts_with('l')
-                {
-                    if is_hashable_regular_file(old) && is_hashable_regular_file(file) {
-                        hash_candidates.push(HashCandidate {
-                            path: path.as_str(),
-                            base: old,
-                            target: file,
-                        });
-                    } else {
-                        skipped_by_cap += 1;
-                    }
+            (None, Some(&(tp, tf))) => {
+                dirs.entry(dir_bucket(tp)).or_default().1 += tf.size;
+                added.push(file_change(tp, None, Some(tf), false));
+                target_iter.next();
+            }
+            (Some(&(bp, bf)), Some(&(tp, tf))) => match bp.cmp(tp) {
+                Ordering::Less => {
+                    dirs.entry(dir_bucket(bp)).or_default().0 += bf.size;
+                    removed.push(file_change(bp, Some(bf), None, false));
+                    base_iter.next();
                 }
-            }
-        }
-    }
-
-    let mut removed = vec![];
-    for (path, file) in &base_fs {
-        dirs.entry(dir_bucket(path)).or_default().0 += file.size;
-        if !target_fs.contains_key(path) {
-            removed.push(file_change(path, Some(file), None, false));
+                Ordering::Greater => {
+                    dirs.entry(dir_bucket(tp)).or_default().1 += tf.size;
+                    added.push(file_change(tp, None, Some(tf), false));
+                    target_iter.next();
+                }
+                Ordering::Equal => {
+                    let entry = dirs.entry(dir_bucket(tp)).or_default();
+                    entry.0 += bf.size;
+                    entry.1 += tf.size;
+                    if bf.size != tf.size || bf.mode != tf.mode || bf.link != tf.link {
+                        changed.push(file_change(tp, Some(bf), Some(tf), false));
+                    } else {
+                        let in_same_shared = matches!(
+                            (base_shared_ord.get(&bf.layer), target_shared_ord.get(&tf.layer)),
+                            (Some(a), Some(b)) if a == b
+                        );
+                        if !in_same_shared
+                            && bf.size > 0
+                            && bf.link.is_empty()
+                            && tf.link.is_empty()
+                            && !bf.mode.starts_with('d')
+                            && !bf.mode.starts_with('l')
+                        {
+                            if is_hashable_regular_file(bf) && is_hashable_regular_file(tf) {
+                                hash_candidates.push(HashCandidate {
+                                    path: tp.as_str(),
+                                    base: bf,
+                                    target: tf,
+                                });
+                            } else {
+                                skipped_by_cap += 1;
+                            }
+                        }
+                    }
+                    base_iter.next();
+                    target_iter.next();
+                }
+            },
         }
     }
 
@@ -1045,29 +1101,32 @@ where
                 .insert(c.path.to_string());
         }
 
-        let mut base_hashes: HashMap<(usize, String), String> = HashMap::new();
-        let mut target_hashes: HashMap<(usize, String), String> = HashMap::new();
+        let mut jobs: Vec<(bool, usize, &ImageLayer, HashSet<String>)> =
+            Vec::with_capacity(base_by_layer.len() + target_by_layer.len());
         for (layer_idx, paths) in base_by_layer {
             if let Some(layer) = base.layers.get(layer_idx) {
-                if let Some(hashes) = hash_layer(false, layer, &paths) {
-                    for (p, h) in hashes {
-                        base_hashes.insert((layer_idx, p), h);
-                    }
-                } else {
-                    content_verified = false;
-                }
+                jobs.push((false, layer_idx, layer, paths));
             } else {
                 content_verified = false;
             }
         }
         for (layer_idx, paths) in target_by_layer {
             if let Some(layer) = target.layers.get(layer_idx) {
-                if let Some(hashes) = hash_layer(true, layer, &paths) {
-                    for (p, h) in hashes {
-                        target_hashes.insert((layer_idx, p), h);
-                    }
+                jobs.push((true, layer_idx, layer, paths));
+            } else {
+                content_verified = false;
+            }
+        }
+
+        let results = hash_batches(&jobs);
+        let mut base_hashes: FxHashMap<usize, HashMap<String, String>> = FxHashMap::default();
+        let mut target_hashes: FxHashMap<usize, HashMap<String, String>> = FxHashMap::default();
+        for ((is_target, layer_idx, _, _), result) in jobs.iter().zip(results) {
+            if let Some(hashes) = result {
+                if *is_target {
+                    target_hashes.insert(*layer_idx, hashes);
                 } else {
-                    content_verified = false;
+                    base_hashes.insert(*layer_idx, hashes);
                 }
             } else {
                 content_verified = false;
@@ -1075,10 +1134,11 @@ where
         }
 
         for c in hash_candidates {
-            match (
-                base_hashes.get(&(c.base.layer, c.path.to_string())),
-                target_hashes.get(&(c.target.layer, c.path.to_string())),
-            ) {
+            let bh = base_hashes.get(&c.base.layer).and_then(|m| m.get(c.path));
+            let th = target_hashes
+                .get(&c.target.layer)
+                .and_then(|m| m.get(c.path));
+            match (bh, th) {
                 (Some(bh), Some(th)) => {
                     content_verified_files += 1;
                     if bh != th {

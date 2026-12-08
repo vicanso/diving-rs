@@ -13,7 +13,7 @@ pub(crate) use diving_model::{
     REGISTRY_LOCAL_CONTAINER, REGISTRY_LOCAL_DOCKER, REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN,
 };
 pub use layer::{get_file_content_from_layer, get_file_head_from_layer, stream_file_from_layer};
-pub(crate) use layer::{hash_files_from_layer, TarIndex};
+pub(crate) use layer::{hash_files_from_layer, TarIndex, IO_BUF_SIZE};
 pub(crate) use local::LocalManifest;
 pub use local::{
     is_local_runtime_installed, list_local_images, ordered_local_runtimes,

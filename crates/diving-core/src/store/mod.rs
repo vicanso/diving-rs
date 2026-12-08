@@ -1,5 +1,7 @@
 mod analysis_cache;
 mod blob;
+mod codec;
+mod layer_cache;
 mod recent_cache;
 
 use crate::error::{Error, Result};
@@ -17,6 +19,10 @@ pub use blob::{
     sha256_hex_of_file, tmp_sibling_path,
 };
 pub(crate) use blob::{sha256_hex_of_reader, touch_blob_times};
+pub(crate) use codec::{CachedLayerData, CachedProbeData, LayerUnstrippedEntry};
+pub(crate) use layer_cache::{
+    read_layer_cache, read_probe_cache, write_layer_cache, write_probe_cache, LAYER_CACHE_SCHEMA,
+};
 pub use recent_cache::RecentCache;
 
 /// Default TTL for both layer blob and analysis caches (90 days).

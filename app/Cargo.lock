@@ -677,10 +677,12 @@ dependencies = [
  "home",
  "http",
  "lru",
+ "memchr",
  "nanoid",
  "num_cpus",
  "reqwest",
  "ring",
+ "rustc-hash 2.1.3",
  "rustls",
  "serde",
  "serde_json",
@@ -700,6 +702,7 @@ version = "0.13.0"
 dependencies = [
  "bytesize",
  "chrono",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_repr",
 ]

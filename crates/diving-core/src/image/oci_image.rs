@@ -2,6 +2,7 @@ use super::layer::normalize_tar_path;
 use diving_model::{
     host_arch, platform_matches, DuplicateGroup, DuplicatePath, FileTreeItem, ImageFileInfo, Op,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -164,10 +165,13 @@ pub struct ImageRootfs {
     pub diff_ids: Vec<String>,
 }
 
+const CHILD_MAP_THRESHOLD: usize = 8;
+
 struct TreeNode<'a> {
+    key: &'a str,
     item: FileTreeItem,
     children: Vec<TreeNode<'a>>,
-    child_index: HashMap<&'a str, usize>,
+    child_index: Option<FxHashMap<&'a str, usize>>,
 }
 
 impl<'a> TreeNode<'a> {
@@ -182,9 +186,41 @@ impl<'a> TreeNode<'a> {
     }
 }
 
+fn lookup_child_index<'a>(
+    nodes: &[TreeNode<'a>],
+    index: &Option<FxHashMap<&'a str, usize>>,
+    name: &str,
+) -> Option<usize> {
+    if let Some(map) = index {
+        map.get(name).copied()
+    } else {
+        nodes.iter().position(|n| n.key == name)
+    }
+}
+
+fn push_indexed_child<'a>(
+    nodes: &mut Vec<TreeNode<'a>>,
+    index: &mut Option<FxHashMap<&'a str, usize>>,
+    name: &'a str,
+    node: TreeNode<'a>,
+) -> usize {
+    let i = nodes.len();
+    nodes.push(node);
+    if let Some(map) = index {
+        map.entry(name).or_insert(i);
+    } else if nodes.len() > CHILD_MAP_THRESHOLD {
+        let mut map = FxHashMap::with_capacity_and_hasher(nodes.len() * 2, Default::default());
+        for (idx, child) in nodes.iter().enumerate() {
+            map.entry(child.key).or_insert(idx);
+        }
+        *index = Some(map);
+    }
+    i
+}
+
 fn insert_tree_node<'a>(
     nodes: &mut Vec<TreeNode<'a>>,
-    index: &mut HashMap<&'a str, usize>,
+    index: &mut Option<FxHashMap<&'a str, usize>>,
     segments: &[&'a str],
     leaf: FileTreeItem,
 ) {
@@ -192,16 +228,20 @@ fn insert_tree_node<'a>(
         return;
     };
     if rest.is_empty() {
-        let i = nodes.len();
-        index.entry(name).or_insert(i);
-        nodes.push(TreeNode {
-            item: leaf,
-            children: Vec::new(),
-            child_index: HashMap::new(),
-        });
+        push_indexed_child(
+            nodes,
+            index,
+            name,
+            TreeNode {
+                key: name,
+                item: leaf,
+                children: Vec::new(),
+                child_index: None,
+            },
+        );
         return;
     }
-    let idx = if let Some(&i) = index.get(name) {
+    let idx = if let Some(i) = lookup_child_index(nodes, index, name) {
         nodes[i].item.size += leaf.size;
         i
     } else {
@@ -210,30 +250,66 @@ fn insert_tree_node<'a>(
         } else {
             Op::None
         };
-        let i = nodes.len();
-        index.insert(name, i);
-        nodes.push(TreeNode {
-            item: FileTreeItem {
-                name: name.to_string(),
-                size: leaf.size,
-                op,
-                ..Default::default()
+        push_indexed_child(
+            nodes,
+            index,
+            name,
+            TreeNode {
+                key: name,
+                item: FileTreeItem {
+                    name: name.to_string(),
+                    size: leaf.size,
+                    op,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                child_index: None,
             },
-            children: Vec::new(),
-            child_index: HashMap::new(),
-        });
-        i
+        )
     };
     let child = &mut nodes[idx];
     insert_tree_node(&mut child.children, &mut child.child_index, rest, leaf);
 }
 
+pub(crate) fn convert_files_to_file_tree_with_ops(
+    files: &[ImageFileInfo],
+    ops: &[Op],
+) -> Vec<FileTreeItem> {
+    let mut nodes: Vec<TreeNode<'_>> = Vec::new();
+    let mut root_index: Option<FxHashMap<&str, usize>> = None;
+    let mut arr: Vec<&str> = Vec::with_capacity(8);
+    for (file, op) in files.iter().zip(ops.iter()) {
+        let clean = normalize_tar_path(&file.path);
+        arr.clear();
+        arr.extend(clean.split('/').filter(|s| !s.is_empty() && *s != "."));
+        if arr.is_empty() {
+            continue;
+        }
+        let leaf = FileTreeItem {
+            name: arr[arr.len() - 1].to_string(),
+            link: file.link.clone(),
+            size: file.size,
+            mode: file.mode.clone(),
+            uid: file.uid,
+            gid: file.gid,
+            op: op.clone(),
+            ..Default::default()
+        };
+        insert_tree_node(&mut nodes, &mut root_index, &arr, leaf);
+    }
+    nodes
+        .into_iter()
+        .map(TreeNode::into_file_tree_item)
+        .collect()
+}
+
+#[cfg(test)]
 pub fn convert_files_to_file_tree(
     files: &[ImageFileInfo],
     modified_paths: &HashSet<String>,
 ) -> Vec<FileTreeItem> {
-    let mut nodes: Vec<TreeNode<'_>> = vec![];
-    let mut root_index: HashMap<&str, usize> = HashMap::new();
+    let mut nodes: Vec<TreeNode<'_>> = Vec::new();
+    let mut root_index: Option<FxHashMap<&str, usize>> = None;
     let mut arr: Vec<&str> = Vec::with_capacity(8);
     for file in files.iter() {
         let clean = normalize_tar_path(&file.path);
@@ -269,7 +345,7 @@ pub fn convert_files_to_file_tree(
 
 // ---- Cross-layer duplicate file detection ---------------------------
 
-const MIN_DUP_FILE_SIZE: u64 = 64 * 1024;
+pub(crate) const MIN_DUP_FILE_SIZE: u64 = 64 * 1024;
 const MAX_DUP_CANDIDATES: usize = 500;
 const DUP_PATHS_SAMPLE: usize = 8;
 
@@ -281,26 +357,31 @@ struct DupLeaf {
     size: u64,
 }
 
-fn walk_for_dup(items: &[FileTreeItem], prefix: &str, layer_idx: usize, out: &mut Vec<DupLeaf>) {
+fn walk_for_dup(
+    items: &[FileTreeItem],
+    path_buf: &mut String,
+    layer_idx: usize,
+    out: &mut Vec<DupLeaf>,
+) {
     for item in items {
-        let path = if prefix.is_empty() {
-            item.name.clone()
-        } else {
-            format!("{}/{}", prefix, item.name)
-        };
-        if item.children.is_empty() {
-            if item.op == Op::Removed || item.size < MIN_DUP_FILE_SIZE {
-                continue;
-            }
-            out.push(DupLeaf {
-                layer_idx,
-                name: item.name.clone(),
-                size: item.size,
-                path,
-            });
-        } else {
-            walk_for_dup(&item.children, &path, layer_idx, out);
+        let saved = path_buf.len();
+        if saved > 0 {
+            path_buf.push('/');
         }
+        path_buf.push_str(&item.name);
+        if item.children.is_empty() {
+            if item.op != Op::Removed && item.size >= MIN_DUP_FILE_SIZE {
+                out.push(DupLeaf {
+                    layer_idx,
+                    name: item.name.clone(),
+                    size: item.size,
+                    path: path_buf.clone(),
+                });
+            }
+        } else {
+            walk_for_dup(&item.children, path_buf, layer_idx, out);
+        }
+        path_buf.truncate(saved);
     }
 }
 
@@ -312,7 +393,7 @@ pub(crate) struct DupCandidatePlan {
 
 impl DupCandidatePlan {
     pub(crate) fn finish(self, hashes: &HashMap<(usize, String), String>) -> Vec<DuplicateGroup> {
-        let mut by_hash: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_hash: FxHashMap<String, Vec<usize>> = FxHashMap::default();
         for &i in &self.candidate_idxs {
             if let Some(h) = hashes.get(&(self.leaves[i].layer_idx, self.leaves[i].path.clone())) {
                 by_hash.entry(h.clone()).or_default().push(i);
@@ -323,7 +404,7 @@ impl DupCandidatePlan {
             if idxs.len() < 2 {
                 continue;
             }
-            let mut layer_set = HashSet::new();
+            let mut layer_set = FxHashSet::default();
             for &i in &idxs {
                 layer_set.insert(self.leaves[i].layer_idx);
             }
@@ -363,17 +444,19 @@ pub(crate) fn plan_cross_layer_duplicates(
     file_tree_list: &[Vec<FileTreeItem>],
 ) -> Option<DupCandidatePlan> {
     let mut leaves: Vec<DupLeaf> = Vec::new();
+    let mut path_buf = String::with_capacity(128);
     for (idx, tree) in file_tree_list.iter().enumerate() {
-        walk_for_dup(tree, "", idx, &mut leaves);
+        path_buf.clear();
+        walk_for_dup(tree, &mut path_buf, idx, &mut leaves);
     }
     if leaves.len() < 2 {
         return None;
     }
 
-    let mut by_ns: HashMap<(String, u64), Vec<usize>> = HashMap::new();
+    let mut by_ns: FxHashMap<(&str, u64), Vec<usize>> = FxHashMap::default();
     for (i, leaf) in leaves.iter().enumerate() {
         by_ns
-            .entry((leaf.name.clone(), leaf.size))
+            .entry((leaf.name.as_str(), leaf.size))
             .or_default()
             .push(i);
     }
@@ -382,7 +465,7 @@ pub(crate) fn plan_cross_layer_duplicates(
         if idxs.len() < 2 {
             continue;
         }
-        let mut seen_layers = HashSet::new();
+        let mut seen_layers = FxHashSet::default();
         for &i in idxs {
             seen_layers.insert(leaves[i].layer_idx);
         }

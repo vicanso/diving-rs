@@ -1,8 +1,8 @@
 use super::elf::{
-    analyze_runtime_compat, check_unstripped_binary, sort_unstripped_binaries,
-    unstripped_candidates, UnstrippedBinary, MAX_STRIP_CANDIDATE_BYTES,
+    analyze_runtime_compat, check_unstripped_binary, collect_entrypoint_hints,
+    sort_unstripped_binaries, unstripped_candidates, UnstrippedBinary, MAX_STRIP_CANDIDATE_BYTES,
 };
-use super::layer::{is_os_release_entry, scan_blob_targets};
+use super::layer::{is_os_release_entry, scan_blob_targets, ImageLayerInfo, IO_BUF_SIZE};
 use super::local::{save_container_image_to_file, save_local_image_to_file};
 use super::oci_image::plan_cross_layer_duplicates;
 use super::registry::{
@@ -27,10 +27,13 @@ use diving_model::{
     ProgressCallback, ProgressEvent, REGISTRY_LOCAL_CONTAINER, REGISTRY_LOCAL_DOCKER,
     REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN,
 };
+use hex::encode as hex_encode;
+use rustc_hash::FxHashMap;
 use snafu::ResultExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
+use std::mem::take;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -85,84 +88,150 @@ fn new_client_with_local_cache(
     }
 }
 
-fn scan_unstripped_and_duplicates(
+fn resolve_unstripped_and_duplicates(
     layers: &[ImageLayer],
+    info_list: &[ImageLayerInfo],
     file_tree_list: &[Vec<FileTreeItem>],
     store: &CacheStore,
     concurrency: usize,
     verify_dup: bool,
 ) -> (Vec<DuplicateGroup>, Vec<UnstrippedBinary>) {
+    let mut layer_to_info: Vec<Option<usize>> = Vec::with_capacity(layers.len());
+    let mut info_cursor = 0usize;
+    for layer in layers {
+        if layer.empty || info_cursor >= info_list.len() {
+            layer_to_info.push(None);
+        } else {
+            layer_to_info.push(Some(info_cursor));
+            info_cursor += 1;
+        }
+    }
+
     let strip_by_layer = unstripped_candidates(file_tree_list);
+    let mut unstripped = Vec::new();
+    let mut missing_strip_by_layer: HashMap<usize, HashSet<String>> = HashMap::new();
+    for (layer_idx, targets) in &strip_by_layer {
+        if let Some(info) = layer_to_info
+            .get(*layer_idx)
+            .and_then(|&idx| idx)
+            .and_then(|i| info_list.get(i))
+        {
+            for entry in &info.unstripped_candidates {
+                if targets.contains(&entry.path) {
+                    unstripped.push(UnstrippedBinary {
+                        layer_index: *layer_idx,
+                        path: entry.path.clone(),
+                        size: entry.size,
+                        debug_bytes: entry.debug_bytes,
+                        symbol_bytes: entry.symbol_bytes,
+                    });
+                }
+            }
+        } else {
+            missing_strip_by_layer.insert(*layer_idx, targets.clone());
+        }
+    }
+
     let dup_plan = verify_dup
         .then(|| plan_cross_layer_duplicates(file_tree_list))
         .flatten();
-    let mut job_set: BTreeSet<usize> = strip_by_layer.keys().copied().collect();
+    let mut found_hashes: HashMap<(usize, String), String> = HashMap::new();
+    let mut missing_dup_by_layer: HashMap<usize, HashSet<String>> = HashMap::new();
     if let Some(plan) = &dup_plan {
-        job_set.extend(plan.by_layer.keys().copied());
-    }
-    let jobs: Vec<usize> = job_set.into_iter().collect();
-    if jobs.is_empty() {
-        return (vec![], vec![]);
-    }
-
-    let workers = concurrency.max(1).min(jobs.len());
-    let next_job = AtomicUsize::new(0);
-    let empty_set = HashSet::new();
-    let found_strip = Mutex::new(Vec::new());
-    let found_hashes = Mutex::new(HashMap::new());
-
-    thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                let mut local_strip = Vec::new();
-                let mut local_hashes = Vec::new();
-                while let Some(&layer_idx) = jobs.get(next_job.fetch_add(1, Ordering::Relaxed)) {
-                    let Some(layer) = layers.get(layer_idx) else {
-                        continue;
-                    };
-                    let blob = store.blob_path(&layer.digest);
-                    let Ok(file) = File::open(&blob) else {
-                        continue;
-                    };
-                    touch_blob_times(&blob);
-                    let strip_targets = strip_by_layer.get(&layer_idx).unwrap_or(&empty_set);
-                    let dup_targets = dup_plan
-                        .as_ref()
-                        .and_then(|p| p.by_layer.get(&layer_idx))
-                        .unwrap_or(&empty_set);
-                    if let Ok(hashes) = scan_blob_targets(
-                        BufReader::new(file),
-                        &layer.media_type,
-                        strip_targets,
-                        dup_targets,
-                        MAX_STRIP_CANDIDATE_BYTES,
-                        |path, bytes| {
-                            if let Some(entry) = check_unstripped_binary(layer_idx, path, bytes) {
-                                local_strip.push(entry);
-                            }
-                        },
-                    ) {
-                        local_hashes.extend(hashes.into_iter().map(|(p, h)| ((layer_idx, p), h)));
+        for (&layer_idx, targets) in &plan.by_layer {
+            if let Some(info) = layer_to_info
+                .get(layer_idx)
+                .and_then(|&idx| idx)
+                .and_then(|i| info_list.get(i))
+            {
+                let mut map: FxHashMap<&str, &[u8; 32]> =
+                    FxHashMap::with_capacity_and_hasher(info.file_hashes.len(), Default::default());
+                for (p, h) in &info.file_hashes {
+                    map.insert(p.as_str(), h);
+                }
+                for target in targets {
+                    let norm = target.trim_start_matches("./").trim_start_matches('/');
+                    if let Some(bytes) = map.get(target.as_str()).or_else(|| map.get(norm)) {
+                        found_hashes.insert((layer_idx, target.clone()), hex_encode(*bytes));
+                    } else {
+                        missing_dup_by_layer
+                            .entry(layer_idx)
+                            .or_default()
+                            .insert(target.clone());
                     }
                 }
-                if !local_strip.is_empty() {
-                    if let Ok(mut guard) = found_strip.lock() {
-                        guard.extend(local_strip);
-                    }
-                }
-                if !local_hashes.is_empty() {
-                    if let Ok(mut guard) = found_hashes.lock() {
-                        guard.extend(local_hashes);
-                    }
-                }
-            });
+            } else {
+                missing_dup_by_layer.insert(layer_idx, targets.clone());
+            }
         }
-    });
+    }
 
-    let mut unstripped = found_strip.into_inner().unwrap_or_default();
+    let mut job_set: BTreeSet<usize> = missing_strip_by_layer.keys().copied().collect();
+    job_set.extend(missing_dup_by_layer.keys().copied());
+    let jobs: Vec<usize> = job_set.into_iter().collect();
+    if !jobs.is_empty() {
+        let workers = concurrency.max(1).min(jobs.len());
+        let next_job = AtomicUsize::new(0);
+        let empty_set = HashSet::new();
+        let fallback_strip = Mutex::new(Vec::new());
+        let fallback_hashes = Mutex::new(Vec::new());
+
+        thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let mut local_strip = Vec::new();
+                    let mut local_hashes = Vec::new();
+                    while let Some(&layer_idx) = jobs.get(next_job.fetch_add(1, Ordering::Relaxed))
+                    {
+                        let Some(layer) = layers.get(layer_idx) else {
+                            continue;
+                        };
+                        let blob = store.blob_path(&layer.digest);
+                        let Ok(file) = File::open(&blob) else {
+                            continue;
+                        };
+                        touch_blob_times(&blob);
+                        let strip_targets =
+                            missing_strip_by_layer.get(&layer_idx).unwrap_or(&empty_set);
+                        let dup_targets =
+                            missing_dup_by_layer.get(&layer_idx).unwrap_or(&empty_set);
+                        if let Ok(hashes) = scan_blob_targets(
+                            BufReader::with_capacity(IO_BUF_SIZE, file),
+                            &layer.media_type,
+                            strip_targets,
+                            dup_targets,
+                            MAX_STRIP_CANDIDATE_BYTES,
+                            |path, bytes| {
+                                if let Some(entry) = check_unstripped_binary(layer_idx, path, bytes)
+                                {
+                                    local_strip.push(entry);
+                                }
+                            },
+                        ) {
+                            local_hashes
+                                .extend(hashes.into_iter().map(|(p, h)| ((layer_idx, p), h)));
+                        }
+                    }
+                    if !local_strip.is_empty() {
+                        if let Ok(mut guard) = fallback_strip.lock() {
+                            guard.extend(local_strip);
+                        }
+                    }
+                    if !local_hashes.is_empty() {
+                        if let Ok(mut guard) = fallback_hashes.lock() {
+                            guard.extend(local_hashes);
+                        }
+                    }
+                });
+            }
+        });
+        unstripped.extend(fallback_strip.into_inner().unwrap_or_default());
+        found_hashes.extend(fallback_hashes.into_inner().unwrap_or_default());
+    }
+
     sort_unstripped_binaries(&mut unstripped);
     let dup = match dup_plan {
-        Some(plan) => plan.finish(&found_hashes.into_inner().unwrap_or_default()),
+        Some(plan) => plan.finish(&found_hashes),
         None => vec![],
     };
     (dup, unstripped)
@@ -240,8 +309,9 @@ async fn analyze_client(
             },
         );
     }
-    let info_list = client
-        .get_all_layer_info(params, &mut manifest.layers)
+    let entrypoint_hints = Arc::new(collect_entrypoint_hints(&config));
+    let mut info_list = client
+        .get_all_layer_info(params, &mut manifest.layers, entrypoint_hints)
         .await?;
 
     tl_info!(repo = repo.as_str(), tag = tag, "analyze image done");
@@ -310,8 +380,9 @@ async fn analyze_client(
 
         let concurrency = resolve_layer_concurrency(configured_concurrency, layers.len());
         let started = Instant::now();
-        let (dup, unstripped) = scan_unstripped_and_duplicates(
+        let (dup, unstripped) = resolve_unstripped_and_duplicates(
             &layers,
+            &info_list,
             &file_tree_list,
             &store_for_probe,
             concurrency,
@@ -323,12 +394,25 @@ async fn analyze_client(
             elapsed_ms = started.elapsed().as_millis() as u64,
             "post-scan probes done"
         );
+        let mut preloaded_probes: FxHashMap<(usize, String), Vec<u8>> = FxHashMap::default();
+        let mut info_cursor = 0usize;
+        for (layer_idx, layer) in layers.iter().enumerate() {
+            if !layer.empty {
+                if let Some(info) = info_list.get_mut(info_cursor) {
+                    for (path, bytes) in take(&mut info.preloaded_probes) {
+                        preloaded_probes.insert((layer_idx, path), bytes);
+                    }
+                }
+                info_cursor += 1;
+            }
+        }
         let rc = analyze_runtime_compat(
             &config,
             &layers,
             &file_tree_list,
             &base_os,
             &store_for_probe,
+            &preloaded_probes,
         )
         .unwrap_or_default();
         (

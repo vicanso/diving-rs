@@ -1,6 +1,7 @@
-use super::layer::{get_os_release_from_layer, path_under_dir, ImageLayerInfo};
+use super::layer::{get_os_release_from_layer, normalize_tar_path, ImageLayerInfo, IO_BUF_SIZE};
 use super::oci_image::{
-    convert_files_to_file_tree, ImageConfig, ImageHistory, ImageManifest, ImageManifestLayer,
+    convert_files_to_file_tree_with_ops, ImageConfig, ImageHistory, ImageManifest,
+    ImageManifestLayer,
 };
 use crate::sensitive::SensitivePatterns;
 use crate::store::CacheStore;
@@ -10,9 +11,14 @@ use diving_model::heuristics::{is_dev_artifact, is_pkg_cache, MIN_PKG_CACHE_BYTE
 use diving_model::{
     BigModifiedFileInfo, FileTreeItem, ImageFileSummary, ImageLayer, Op, SensitiveFileInfo,
 };
-use std::collections::{HashMap, HashSet};
+use num_cpus::get as num_cpus_get;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::BufReader;
+use std::ops::Bound::{Included, Unbounded};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 pub(crate) fn parse_os_release(content: &[u8], filename: &str) -> Option<String> {
     let text = std::str::from_utf8(content).ok()?.trim();
@@ -117,9 +123,10 @@ pub(crate) fn probe_base_os(manifest: &ImageManifest, store: &CacheStore) -> Str
     for layer in manifest.layers.iter().take(3) {
         let path = store.blob_path(&layer.digest);
         if let Ok(file) = File::open(&path) {
-            if let Some((filename, content)) =
-                get_os_release_from_layer(BufReader::new(file), &layer.media_type)
-            {
+            if let Some((filename, content)) = get_os_release_from_layer(
+                BufReader::with_capacity(IO_BUF_SIZE, file),
+                &layer.media_type,
+            ) {
                 if let Some(name) = parse_os_release(&content, filename) {
                     return name;
                 }
@@ -197,6 +204,153 @@ pub(crate) struct LayerScan {
     pub has_dev_artifacts: bool,
 }
 
+enum SeenFiles<'a> {
+    Fast {
+        map: FxHashMap<&'a str, (u64, usize)>,
+        opaque_targets: FxHashSet<&'a str>,
+        opaque_buckets: FxHashMap<&'a str, Vec<&'a str>>,
+    },
+    RootOrdered(BTreeMap<&'a str, (u64, usize)>),
+}
+
+impl<'a> SeenFiles<'a> {
+    fn new(info_list: &'a [ImageLayerInfo]) -> Self {
+        let mut opaque_targets = FxHashSet::default();
+        let mut has_root_opaque = false;
+        let mut total_entries = 0usize;
+        for info in info_list {
+            total_entries += info.files.len();
+            for f in &info.files {
+                if f.is_opaque == Some(true) {
+                    if f.path.is_empty() {
+                        has_root_opaque = true;
+                    } else {
+                        opaque_targets.insert(f.path.as_str());
+                    }
+                }
+            }
+        }
+        if has_root_opaque {
+            Self::RootOrdered(BTreeMap::new())
+        } else {
+            Self::Fast {
+                map: FxHashMap::with_capacity_and_hasher(total_entries, Default::default()),
+                opaque_targets,
+                opaque_buckets: FxHashMap::default(),
+            }
+        }
+    }
+
+    fn get(&self, path: &str) -> Option<(u64, usize)> {
+        match self {
+            Self::Fast { map, .. } => map.get(path).copied(),
+            Self::RootOrdered(m) => m.get(path).copied(),
+        }
+    }
+
+    fn insert(&mut self, path: &'a str, val: (u64, usize)) {
+        match self {
+            Self::Fast {
+                map,
+                opaque_targets,
+                opaque_buckets,
+            } => {
+                let inserted_new = map.insert(path, val).is_none();
+                if inserted_new && !opaque_targets.is_empty() {
+                    if let Some(&dir) = opaque_targets.get(path) {
+                        opaque_buckets.entry(dir).or_default().push(path);
+                    }
+                    let bytes = path.as_bytes();
+                    for (idx, &b) in bytes.iter().enumerate() {
+                        if b == b'/' {
+                            if let Some(&dir) = opaque_targets.get(&path[..idx]) {
+                                opaque_buckets.entry(dir).or_default().push(path);
+                            }
+                        }
+                    }
+                }
+            }
+            Self::RootOrdered(m) => {
+                m.insert(path, val);
+            }
+        }
+    }
+
+    fn remove(&mut self, path: &str) {
+        match self {
+            Self::Fast { map, .. } => {
+                map.remove(path);
+            }
+            Self::RootOrdered(m) => {
+                m.remove(path);
+            }
+        }
+    }
+
+    fn drain_opaque_dir(&mut self, dir: &str, layer_index: usize) -> Vec<(&'a str, u64, usize)> {
+        match self {
+            Self::Fast {
+                map,
+                opaque_targets,
+                opaque_buckets,
+            } => {
+                let Some(mut entries) = opaque_buckets.remove(dir) else {
+                    return Vec::new();
+                };
+                let mut doomed = Vec::new();
+                let mut kept = Vec::new();
+                for path in entries.drain(..) {
+                    if let Some(&(prev_size, written_in)) = map.get(path) {
+                        if written_in != layer_index {
+                            map.remove(path);
+                            doomed.push((path, prev_size, written_in));
+                        } else {
+                            kept.push(path);
+                        }
+                    }
+                }
+                if !kept.is_empty() {
+                    if let Some(&dir_key) = opaque_targets.get(dir) {
+                        opaque_buckets.insert(dir_key, kept);
+                    }
+                }
+                doomed
+            }
+            Self::RootOrdered(m) => {
+                let mut doomed: Vec<(&'a str, u64, usize)> = Vec::new();
+                if dir.is_empty() {
+                    for (&p, &(prev_size, written_in)) in m.iter() {
+                        if written_in != layer_index {
+                            doomed.push((p, prev_size, written_in));
+                        }
+                    }
+                } else {
+                    if let Some((&k, &(prev_size, written_in))) = m.get_key_value(dir) {
+                        if written_in != layer_index {
+                            doomed.push((k, prev_size, written_in));
+                        }
+                    }
+                    let prefix = format!("{dir}/");
+                    for (&p, &(prev_size, written_in)) in
+                        m.range::<str, _>((Included(prefix.as_str()), Unbounded))
+                    {
+                        if !p.starts_with(&prefix) {
+                            break;
+                        }
+                        if written_in != layer_index {
+                            doomed.push((p, prev_size, written_in));
+                        }
+                    }
+                }
+                for &(p, _, _) in &doomed {
+                    m.remove(p);
+                }
+                doomed
+            }
+        }
+    }
+}
+
 pub(crate) fn scan_layers(
     config: &ImageConfig,
     manifest_layers: &[ImageManifestLayer],
@@ -209,17 +363,19 @@ pub(crate) fn scan_layers(
             image_created = value.timestamp();
         }
     }
-    let mut layers = vec![];
-    let mut file_tree_list: Vec<Vec<FileTreeItem>> = vec![];
+    let mut seen_files = SeenFiles::new(info_list);
+
+    let mut layers = Vec::with_capacity(config.history.len());
+    let mut file_tree_list: Vec<Vec<FileTreeItem>> = vec![Vec::new(); config.history.len()];
+    let mut tree_jobs: Vec<(usize, usize, Vec<Op>)> = Vec::with_capacity(manifest_layers.len());
     let mut index = 0;
     let mut file_summary_list = vec![];
     let mut image_size = 0;
     let mut image_total_size = 0;
-    let mut seen_files: HashMap<String, (u64, usize)> = HashMap::new();
-    let mut modified_paths: HashSet<String> = HashSet::new();
+    let mut modified_paths: FxHashSet<&str> = FxHashSet::default();
     let mut big_modified_file_list = vec![];
     let mut sensitive_files: Vec<SensitiveFileInfo> = vec![];
-    let mut sensitive_seen: HashSet<String> = HashSet::new();
+    let mut sensitive_seen: FxHashSet<String> = FxHashSet::default();
     let mut pkg_cache_bytes = 0u64;
     let mut has_dev_artifacts = false;
     let empty_info = ImageLayerInfo::default();
@@ -236,7 +392,6 @@ pub(crate) fn scan_layers(
         let mut media_type = String::new();
         let mut diff_id = String::new();
         let mut size = 0;
-        let mut file_tree = vec![];
 
         if !empty {
             if let Some(value) = manifest_layers.get(index) {
@@ -253,18 +408,10 @@ pub(crate) fn scan_layers(
 
                 for file in &info.files {
                     if file.is_opaque == Some(true) {
-                        let dir = file.path.as_str();
-                        let doomed: Vec<(String, (u64, usize))> = seen_files
-                            .iter()
-                            .filter(|(p, &(_, written_in))| {
-                                written_in != layer_index && path_under_dir(p, dir)
-                            })
-                            .map(|(p, &seen)| (p.clone(), seen))
-                            .collect();
-                        for (path, (prev_size, written_in)) in doomed {
-                            seen_files.remove(&path);
+                        let doomed = seen_files.drain_opaque_dir(&file.path, layer_index);
+                        for (path, prev_size, written_in) in doomed {
                             let mut file_info = file.clone();
-                            file_info.path = path.clone();
+                            file_info.path = path.to_owned();
                             file_info.size = prev_size;
                             file_info.is_opaque = None;
                             file_summary_list.push(ImageFileSummary {
@@ -278,7 +425,7 @@ pub(crate) fn scan_layers(
                         continue;
                     }
                     if layer_index != 0 {
-                        if let Some(&(prev_size, written_in)) = seen_files.get(&file.path) {
+                        if let Some((prev_size, written_in)) = seen_files.get(&file.path) {
                             let op;
                             let mut file_info = file.clone();
                             if file.is_whiteout.is_some() {
@@ -293,13 +440,13 @@ pub(crate) fn scan_layers(
                                 info: file_info,
                                 written_in: Some(written_in),
                             });
-                            modified_paths.insert(file.path.clone());
+                            modified_paths.insert(file.path.as_str());
                         }
                     }
                     if file.is_whiteout.is_some() {
                         seen_files.remove(&file.path);
                     } else {
-                        seen_files.insert(file.path.clone(), (file.size, layer_index));
+                        seen_files.insert(file.path.as_str(), (file.size, layer_index));
                     }
                     if is_new && file.size >= 1_000_000 && file.link.is_empty() {
                         big_modified_file_list.push(BigModifiedFileInfo {
@@ -357,7 +504,23 @@ pub(crate) fn scan_layers(
                 }
                 image_size += info.size;
                 image_total_size += info.unpack_size;
-                file_tree = convert_files_to_file_tree(&info.files, &modified_paths);
+
+                let mut ops = Vec::with_capacity(info.files.len());
+                for file in &info.files {
+                    if file.is_whiteout.is_some() {
+                        ops.push(Op::Removed);
+                    } else {
+                        let clean = normalize_tar_path(&file.path);
+                        if modified_paths.contains(clean)
+                            || modified_paths.contains(file.path.as_str())
+                        {
+                            ops.push(Op::Modified);
+                        } else {
+                            ops.push(Op::None);
+                        }
+                    }
+                }
+                tree_jobs.push((layer_index, index, ops));
             }
             index += 1;
         }
@@ -373,7 +536,41 @@ pub(crate) fn scan_layers(
             size,
             diff_id,
         });
-        file_tree_list.push(file_tree);
+    }
+
+    if !tree_jobs.is_empty() {
+        let workers = num_cpus_get().max(1).min(tree_jobs.len());
+        let next = AtomicUsize::new(0);
+        let built: Vec<(usize, Vec<FileTreeItem>)> = thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                handles.push(scope.spawn(|| {
+                    let mut out = Vec::new();
+                    while let Some((layer_idx, info_idx, ops)) =
+                        tree_jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        let files = info_list
+                            .get(*info_idx)
+                            .map(|i| i.files.as_slice())
+                            .unwrap_or(&[]);
+                        out.push((*layer_idx, convert_files_to_file_tree_with_ops(files, ops)));
+                    }
+                    out
+                }));
+            }
+            let mut all = Vec::with_capacity(tree_jobs.len());
+            for h in handles {
+                if let Ok(chunk) = h.join() {
+                    all.extend(chunk);
+                }
+            }
+            all
+        });
+        for (layer_idx, tree) in built {
+            if let Some(slot) = file_tree_list.get_mut(layer_idx) {
+                *slot = tree;
+            }
+        }
     }
 
     LayerScan {

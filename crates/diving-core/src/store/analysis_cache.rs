@@ -3,34 +3,51 @@
 //! layer decompression and file-tree construction entirely.
 
 use super::blob::{sha256_hex, sweep_expired_dir, tmp_sibling_path};
+use super::codec::{decode_analysis, encode_analysis_ref};
 use super::CacheStore;
 use crate::error::Result;
 use crate::image::DockerAnalyzeResult;
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
-use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use serde::Deserialize;
+#[cfg(test)]
+use serde::Serialize;
+use serde_json::from_slice;
+use std::fs::{read as fs_read, remove_file, rename, write as fs_write};
+use std::io::Result as IoResult;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::{fs, task};
 use tracing::warn;
+use zstd::bulk::compress;
+use zstd::stream::decode_all;
 
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
+const BINARY_MAGIC: [u8; 4] = *b"DVBC";
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct AnalysisCacheEntry {
     schema_version: u32,
+    #[allow(dead_code)]
     diving_version: String,
+    #[allow(dead_code)]
     digest: String,
+    #[allow(dead_code)]
     arch: String,
     cached_at: i64,
     result: DockerAnalyzeResult,
 }
 
-/// Serialize-only view for writes — borrows the result instead of cloning
-/// the (potentially tens of MB) file trees.
+#[derive(Debug)]
+struct LoadedAnalysisEntry {
+    schema_version: u32,
+    cached_at: i64,
+    result: DockerAnalyzeResult,
+}
+
+#[cfg(test)]
 #[derive(Serialize)]
-struct AnalysisCacheEntryRef<'a> {
+struct JsonAnalysisCacheEntryRef<'a> {
     schema_version: u32,
     diving_version: &'a str,
     digest: &'a str,
@@ -39,7 +56,7 @@ struct AnalysisCacheEntryRef<'a> {
     result: &'a DockerAnalyzeResult,
 }
 
-fn safe_segment(s: &str) -> String {
+pub(crate) fn safe_segment(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '/' | ':' | '\\' | ' ' => '_',
@@ -57,33 +74,53 @@ fn cache_file_path_in(analysis_dir: &Path, digest: &str, arch: &str) -> PathBuf 
     analysis_dir.join(name)
 }
 
-const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
-
-async fn read_entry(store: &CacheStore, digest: &str, arch: &str) -> Option<AnalysisCacheEntry> {
+async fn read_entry(store: &CacheStore, digest: &str, arch: &str) -> Option<LoadedAnalysisEntry> {
     let path = cache_file_path_in(store.analysis_dir(), digest, arch);
-    let entry: AnalysisCacheEntry = task::spawn_blocking(move || {
-        let file = File::open(&path).ok()?;
-        let mut reader = BufReader::new(file);
-        let is_zstd = reader
-            .fill_buf()
-            .ok()
-            .is_some_and(|buf| buf.len() >= 4 && buf[..4] == ZSTD_MAGIC);
-        let parsed = if is_zstd {
-            let dec = zstd::stream::Decoder::new(reader).ok()?;
-            serde_json::from_reader(dec)
-        } else {
-            serde_json::from_reader(reader)
-        };
-        match parsed {
-            Ok(e) => Some(e),
-            Err(e) => {
-                warn!(
-                    err = e.to_string(),
-                    "failed to parse analysis cache; ignoring"
-                );
-                None
-            }
+    let entry: LoadedAnalysisEntry = task::spawn_blocking(move || {
+        let raw = fs_read(&path).ok()?;
+        if raw.len() >= 4 && raw[..4] == BINARY_MAGIC {
+            let decompressed = decode_all(&raw[4..]).ok()?;
+            return match decode_analysis(&decompressed) {
+                Ok(decoded) => Some(LoadedAnalysisEntry {
+                    schema_version: decoded.schema_version,
+                    cached_at: decoded.cached_at,
+                    result: decoded.result,
+                }),
+                Err(_) => {
+                    warn!("failed to decode binary analysis cache; ignoring");
+                    None
+                }
+            };
         }
+        let json_entry: AnalysisCacheEntry = if raw.len() >= 4 && raw[..4] == ZSTD_MAGIC {
+            let decompressed = decode_all(raw.as_slice()).ok()?;
+            match from_slice(&decompressed) {
+                Ok(e) => e,
+                Err(e) => {
+                    warn!(
+                        err = e.to_string(),
+                        "failed to parse analysis cache; ignoring"
+                    );
+                    return None;
+                }
+            }
+        } else {
+            match from_slice(&raw) {
+                Ok(e) => e,
+                Err(e) => {
+                    warn!(
+                        err = e.to_string(),
+                        "failed to parse analysis cache; ignoring"
+                    );
+                    return None;
+                }
+            }
+        };
+        Some(LoadedAnalysisEntry {
+            schema_version: json_entry.schema_version,
+            cached_at: json_entry.cached_at,
+            result: json_entry.result,
+        })
     })
     .await
     .ok()??;
@@ -158,27 +195,26 @@ pub async fn write_analysis(
     let digest = digest.to_string();
     let arch = arch.to_string();
     let join = task::spawn_blocking(move || {
-        let entry = AnalysisCacheEntryRef {
-            schema_version: SCHEMA_VERSION,
-            diving_version: env!("CARGO_PKG_VERSION"),
-            digest: &digest,
-            arch: &arch,
-            cached_at: Utc::now().timestamp(),
-            result: result.as_ref(),
-        };
+        let encoded = encode_analysis_ref(
+            SCHEMA_VERSION,
+            env!("CARGO_PKG_VERSION"),
+            &digest,
+            &arch,
+            Utc::now().timestamp(),
+            result.as_ref(),
+        );
         let tmp = tmp_sibling_path(&path);
-        let outcome = (|| -> std::io::Result<()> {
-            let file = File::create(&tmp)?;
-            let mut encoder = zstd::stream::Encoder::new(BufWriter::new(file), 3)?;
-            serde_json::to_writer(&mut encoder, &entry)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            let mut writer = encoder.finish()?;
-            writer.flush()?;
-            std::fs::rename(&tmp, &path)?;
+        let outcome = (|| -> IoResult<()> {
+            let compressed = compress(&encoded, 1)?;
+            let mut payload = Vec::with_capacity(4 + compressed.len());
+            payload.extend_from_slice(&BINARY_MAGIC);
+            payload.extend_from_slice(&compressed);
+            fs_write(&tmp, &payload)?;
+            rename(&tmp, &path)?;
             Ok(())
         })();
         if let Err(e) = outcome {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = remove_file(&tmp);
             warn!(err = e.to_string(), "failed to write analysis cache");
         }
     })
@@ -196,7 +232,10 @@ pub async fn clear_analysis_files(store: &CacheStore) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::CacheConfig;
     use super::*;
+    use serde_json::to_vec;
+    use tempfile::tempdir;
 
     #[test]
     fn safe_segment_rewrites_forbidden_chars() {
@@ -213,5 +252,35 @@ mod tests {
         let p2 = cache_file_path_in(root, "sha256:abc", "amd64");
         assert!(p1.to_string_lossy().ends_with("/sha256_abc.json"));
         assert!(p2.to_string_lossy().ends_with("/sha256_abc_amd64.json"));
+    }
+
+    #[tokio::test]
+    async fn reads_legacy_json_and_binary_cache_entries() {
+        let dir = tempdir().unwrap();
+        let store = CacheStore::from_config(CacheConfig::persistent(
+            dir.path().join("l"),
+            dir.path().join("a"),
+        ))
+        .unwrap();
+        let res = DockerAnalyzeResult {
+            name: "demo:1".into(),
+            size: 42,
+            ..Default::default()
+        };
+        let legacy_json = to_vec(&JsonAnalysisCacheEntryRef {
+            schema_version: SCHEMA_VERSION,
+            diving_version: "0.13.0",
+            digest: "sha256:legacy",
+            arch: "amd64",
+            cached_at: 100,
+            result: &res,
+        })
+        .unwrap();
+        let legacy_path = cache_file_path_in(store.analysis_dir(), "sha256:legacy", "amd64");
+        fs_write(&legacy_path, compress(&legacy_json, 1).unwrap()).unwrap();
+        let read_legacy = read_analysis(&store, "sha256:legacy", "amd64")
+            .await
+            .unwrap();
+        assert_eq!(read_legacy.name, "demo:1");
     }
 }

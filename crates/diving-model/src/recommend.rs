@@ -17,9 +17,9 @@ use crate::i18n::{self, Lang};
 use crate::oci::{DockerAnalyzeResult, DockerAnalyzeSummary, FileTreeItem, Op};
 use bytesize::ByteSize;
 use chrono::DateTime;
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
 
 pub const CATEGORY_SIZE: &str = "size";
 pub const CATEGORY_NECESSITY: &str = "necessity";
@@ -86,35 +86,163 @@ pub fn gate_violations<'a>(
         .collect()
 }
 
-/// A leaf file collected from the per-layer file trees.
-struct Leaf {
-    path: String,
+#[derive(Default)]
+struct PathSampleBucket {
     size: u64,
-    mode: String,
-    /// 0-based index of the layer that holds this copy of the file.
-    layer: usize,
+    total: usize,
+    sample: Vec<String>,
 }
 
-fn collect_leaves(items: &[FileTreeItem], prefix: &str, layer: usize, out: &mut Vec<Leaf>) {
+impl PathSampleBucket {
+    fn record(&mut self, path: &str, size: u64) {
+        self.size += size;
+        self.total += 1;
+        if self.sample.len() < PATH_SAMPLE_LIMIT {
+            self.sample.push(path.to_owned());
+        }
+    }
+}
+
+struct WalkStats<'a> {
+    pkg_size: u64,
+    pkg_per_layer: FxHashMap<usize, u64>,
+    pkg_top: Vec<(u64, usize, usize, String)>,
+    pkg_total: usize,
+    devart: PathSampleBucket,
+    junk: PathSampleBucket,
+    buildonly: PathSampleBucket,
+    doclocale: PathSampleBucket,
+    logtemp: PathSampleBucket,
+    toolchain: PathSampleBucket,
+    setid_total: usize,
+    setid_sample: Vec<String>,
+    ww_total: usize,
+    ww_sample: Vec<String>,
+    sensitive_modes: FxHashMap<&'a str, Option<&'a str>>,
+    reclaim: FxHashMap<String, u64>,
+}
+
+impl<'a> WalkStats<'a> {
+    fn new(result: &'a DockerAnalyzeResult) -> Self {
+        let mut sensitive_modes =
+            FxHashMap::with_capacity_and_hasher(result.sensitive_files.len(), Default::default());
+        for s in &result.sensitive_files {
+            sensitive_modes.entry(s.path.as_str()).or_insert(None);
+        }
+        Self {
+            pkg_size: 0,
+            pkg_per_layer: FxHashMap::default(),
+            pkg_top: Vec::with_capacity(PATH_SAMPLE_LIMIT),
+            pkg_total: 0,
+            devart: PathSampleBucket::default(),
+            junk: PathSampleBucket::default(),
+            buildonly: PathSampleBucket::default(),
+            doclocale: PathSampleBucket::default(),
+            logtemp: PathSampleBucket::default(),
+            toolchain: PathSampleBucket::default(),
+            setid_total: 0,
+            setid_sample: Vec::new(),
+            ww_total: 0,
+            ww_sample: Vec::new(),
+            sensitive_modes,
+            reclaim: FxHashMap::default(),
+        }
+    }
+
+    fn visit_leaf<'b>(&mut self, path: &str, size: u64, mode: &'b str, layer: usize)
+    where
+        'b: 'a,
+    {
+        let pkg = is_pkg_cache(path);
+        if pkg {
+            self.pkg_size += size;
+            *self.pkg_per_layer.entry(layer).or_default() += size;
+            let seq = self.pkg_total;
+            self.pkg_total += 1;
+            if self.pkg_top.len() < PATH_SAMPLE_LIMIT {
+                self.pkg_top.push((size, seq, layer, path.to_owned()));
+                if self.pkg_top.len() == PATH_SAMPLE_LIMIT {
+                    self.pkg_top.sort_by_key(|&(sz, q, _, _)| (Reverse(sz), q));
+                }
+            } else if size > self.pkg_top[PATH_SAMPLE_LIMIT - 1].0 {
+                self.pkg_top[PATH_SAMPLE_LIMIT - 1] = (size, seq, layer, path.to_owned());
+                self.pkg_top.sort_by_key(|&(sz, q, _, _)| (Reverse(sz), q));
+            }
+        }
+
+        let dev = is_dev_artifact(path);
+        if dev {
+            self.devart.record(path, size);
+        }
+        let junk = is_editor_os_junk(path);
+        if junk {
+            self.junk.record(path, size);
+        }
+        let build = is_build_only(path);
+        if build {
+            self.buildonly.record(path, size);
+        }
+        let doc = is_doc_or_locale(path);
+        if doc {
+            self.doclocale.record(path, size);
+        }
+        let log = is_log_or_temp(path);
+        if log {
+            self.logtemp.record(path, size);
+        }
+        if is_toolchain_binary(path) {
+            self.toolchain.record(path, size);
+        }
+        if is_setuid_or_setgid(mode) {
+            self.setid_total += 1;
+            if self.setid_sample.len() < PATH_SAMPLE_LIMIT {
+                self.setid_sample.push(format!("{path} ({mode})"));
+            }
+        }
+        if is_world_writable_file(mode) {
+            self.ww_total += 1;
+            if self.ww_sample.len() < PATH_SAMPLE_LIMIT {
+                self.ww_sample.push(format!("{path} ({mode})"));
+            }
+        }
+        if !self.sensitive_modes.is_empty() {
+            if let Some(slot) = self.sensitive_modes.get_mut(path) {
+                if slot.is_none() {
+                    *slot = Some(mode);
+                }
+            }
+        }
+        if pkg || dev || build || doc || log || junk {
+            if let Some(existing) = self.reclaim.get_mut(path) {
+                *existing = (*existing).max(size);
+            } else {
+                self.reclaim.insert(path.to_owned(), size);
+            }
+        }
+    }
+}
+
+fn walk_leaves_single_pass<'a>(
+    items: &'a [FileTreeItem],
+    path_buf: &mut String,
+    layer: usize,
+    stats: &mut WalkStats<'a>,
+) {
     for item in items {
-        let path = if prefix.is_empty() {
-            item.name.clone()
-        } else {
-            format!("{}/{}", prefix, item.name)
-        };
+        let saved = path_buf.len();
+        if saved > 0 {
+            path_buf.push('/');
+        }
+        path_buf.push_str(&item.name);
         if item.children.is_empty() {
             // Removed entries are whiteouts, not real content — skip them.
             if item.op != Op::Removed {
-                out.push(Leaf {
-                    path,
-                    size: item.size,
-                    mode: item.mode.clone(),
-                    layer,
-                });
+                stats.visit_leaf(path_buf.as_str(), item.size, &item.mode, layer);
             }
         } else {
-            collect_leaves(&item.children, &path, layer, out);
+            walk_leaves_single_pass(&item.children, path_buf, layer, stats);
         }
+        path_buf.truncate(saved);
     }
 }
 
@@ -208,30 +336,15 @@ fn is_toolchain_binary(path: &str) -> bool {
     TOOLS.contains(&f)
 }
 
-fn mode_chars(mode: &str) -> Option<Vec<char>> {
-    if mode.len() >= 10 {
-        Some(mode.chars().take(10).collect())
-    } else {
-        None
-    }
-}
-
 fn is_setuid_or_setgid(mode: &str) -> bool {
-    if let Some(c) = mode_chars(mode) {
-        // owner-exec slot (idx 3) or group-exec slot (idx 6) showing s/S
-        matches!(c[3], 's' | 'S') || matches!(c[6], 's' | 'S')
-    } else {
-        false
-    }
+    let b = mode.as_bytes();
+    b.len() >= 10 && (matches!(b[3], b's' | b'S') || matches!(b[6], b's' | b'S'))
 }
 
 fn is_world_writable_file(mode: &str) -> bool {
-    if let Some(c) = mode_chars(mode) {
-        // regular file, "other" write bit set, not a sticky-bit dir
-        c[0] == '-' && c[8] == 'w'
-    } else {
-        false
-    }
+    let b = mode.as_bytes();
+    // regular file, "other" write bit set, not a sticky-bit dir
+    b.len() >= 10 && b[0] == b'-' && b[8] == b'w'
 }
 
 /// Looks for an AWS access key id (`AKIA` + 16 uppercase alphanumerics).
@@ -271,13 +384,14 @@ fn shannon_entropy(s: &str) -> f64 {
     if s.is_empty() {
         return 0.0;
     }
-    let mut counts = HashMap::new();
-    for b in s.bytes() {
-        *counts.entry(b).or_insert(0u32) += 1;
+    let mut counts = [0u32; 256];
+    for &b in s.as_bytes() {
+        counts[b as usize] += 1;
     }
     let len = s.len() as f64;
     counts
-        .values()
+        .iter()
+        .filter(|&&c| c > 0)
         .map(|&c| {
             let p = c as f64 / len;
             -p * p.log2()
@@ -350,7 +464,8 @@ fn token_kind(value: &str) -> Option<&'static str> {
 
 /// Others-read bit set (`ls -l` slot 7).
 fn is_world_readable(mode: &str) -> bool {
-    mode_chars(mode).map(|c| c[7] == 'r').unwrap_or(false)
+    let b = mode.as_bytes();
+    b.len() >= 10 && b[7] == b'r'
 }
 
 /// Editor / OS junk that belongs in `.dockerignore`.
@@ -521,9 +636,11 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
     let t = |k: &str| -> String { i18n::tr(lang, k).to_string() };
     let f = |k: &str, args: &[&str]| -> String { i18n::fill(i18n::tr(lang, k), args) };
 
-    let mut leaves: Vec<Leaf> = Vec::new();
+    let mut stats = WalkStats::new(result);
+    let mut path_buf = String::with_capacity(128);
     for (layer, tree) in result.file_tree_list.iter().enumerate() {
-        collect_leaves(tree, "", layer, &mut leaves);
+        path_buf.clear();
+        walk_leaves_single_pass(tree, &mut path_buf, layer, &mut stats);
     }
 
     // ---- SIZE ---------------------------------------------------------------
@@ -567,51 +684,48 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
 
     // Package manager cache. Below MIN_PKG_CACHE_BYTES it is noise (a lone
     // empty lock file used to yield "0 B of package-manager cache").
-    {
-        let mut cache: Vec<&Leaf> = leaves.iter().filter(|l| is_pkg_cache(&l.path)).collect();
-        let size: u64 = cache.iter().map(|l| l.size).sum();
-        if size >= MIN_PKG_CACHE_BYTES {
-            // Name the layer holding most of it: that RUN is the one to fix.
-            let mut per_layer: HashMap<usize, u64> = HashMap::new();
-            for l in &cache {
-                *per_layer.entry(l.layer).or_default() += l.size;
-            }
-            let (worst_layer, worst_bytes) = per_layer
-                .into_iter()
-                .max_by_key(|(layer, bytes)| (*bytes, Reverse(*layer)))
-                .unwrap_or_default();
-            cache.sort_by_key(|l| Reverse(l.size));
-            let paths = cache
-                .iter()
-                .map(|l| format!("L{} {}", l.layer + 1, l.path))
-                .collect();
-            let (sample, total) = truncate_sample(paths);
-            let detail = f(
-                "rec.pkgcache.detail",
-                &[
-                    &ByteSize(size).to_string(),
-                    &total.to_string(),
-                    &more_note(lang, sample.len(), total),
-                ],
-            ) + &f(
-                "rec.pkgcache.layer",
-                &[
-                    &ByteSize(worst_bytes).to_string(),
-                    &(worst_layer + 1).to_string(),
-                ],
-            );
-            out.push(Recommendation {
-                category: CATEGORY_SIZE.into(),
-                severity: SEVERITY_MEDIUM.into(),
-                id: "pkgcache".into(),
-                title: t("rec.pkgcache.title"),
-                detail,
-                dockerfile_hint: t("rec.pkgcache.hint"),
-                est_saved_bytes: size,
-                heuristic: false,
-                paths: sample,
-            });
-        }
+    if stats.pkg_size >= MIN_PKG_CACHE_BYTES {
+        // Name the layer holding most of it: that RUN is the one to fix.
+        let (worst_layer, worst_bytes) = stats
+            .pkg_per_layer
+            .iter()
+            .map(|(&l, &b)| (l, b))
+            .max_by_key(|&(layer, bytes)| (bytes, Reverse(layer)))
+            .unwrap_or_default();
+        stats
+            .pkg_top
+            .sort_by_key(|&(sz, seq, _, _)| (Reverse(sz), seq));
+        let sample: Vec<String> = stats
+            .pkg_top
+            .iter()
+            .map(|(_, _, layer, path)| format!("L{} {}", layer + 1, path))
+            .collect();
+        let total = stats.pkg_total;
+        let detail = f(
+            "rec.pkgcache.detail",
+            &[
+                &ByteSize(stats.pkg_size).to_string(),
+                &total.to_string(),
+                &more_note(lang, sample.len(), total),
+            ],
+        ) + &f(
+            "rec.pkgcache.layer",
+            &[
+                &ByteSize(worst_bytes).to_string(),
+                &(worst_layer + 1).to_string(),
+            ],
+        );
+        out.push(Recommendation {
+            category: CATEGORY_SIZE.into(),
+            severity: SEVERITY_MEDIUM.into(),
+            id: "pkgcache".into(),
+            title: t("rec.pkgcache.title"),
+            detail,
+            dockerfile_hint: t("rec.pkgcache.hint"),
+            est_saved_bytes: stats.pkg_size,
+            heuristic: false,
+            paths: sample,
+        });
     }
 
     // Binaries that still carry debug info / symbol tables.
@@ -623,8 +737,10 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
         } else {
             SEVERITY_LOW
         };
-        let paths = binaries
+        let total = binaries.len();
+        let sample: Vec<String> = binaries
             .iter()
+            .take(PATH_SAMPLE_LIMIT)
             .map(|b| {
                 format!(
                     "L{} {} ({})",
@@ -634,7 +750,6 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
                 )
             })
             .collect();
-        let (sample, total) = truncate_sample(paths);
         out.push(Recommendation {
             category: CATEGORY_SIZE.into(),
             severity: severity.into(),
@@ -656,36 +771,28 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
     }
 
     // Development / build artifacts.
-    {
-        let mut size = 0u64;
-        let mut paths: Vec<String> = Vec::new();
-        for l in &leaves {
-            if is_dev_artifact(&l.path) {
-                size += l.size;
-                paths.push(l.path.clone());
-            }
-        }
-        if !paths.is_empty() {
-            let (sample, total) = truncate_sample(paths);
-            out.push(Recommendation {
-                category: CATEGORY_SIZE.into(),
-                severity: SEVERITY_MEDIUM.into(),
-                id: "devart".into(),
-                title: t("rec.devart.title"),
-                detail: f(
-                    "rec.devart.detail",
-                    &[
-                        &ByteSize(size).to_string(),
-                        &total.to_string(),
-                        &more_note(lang, sample.len(), total),
-                    ],
-                ),
-                dockerfile_hint: t("rec.devart.hint"),
-                est_saved_bytes: size,
-                heuristic: false,
-                paths: sample,
-            });
-        }
+    if stats.devart.total > 0 {
+        let total = stats.devart.total;
+        let sample = stats.devart.sample;
+        let size = stats.devart.size;
+        out.push(Recommendation {
+            category: CATEGORY_SIZE.into(),
+            severity: SEVERITY_MEDIUM.into(),
+            id: "devart".into(),
+            title: t("rec.devart.title"),
+            detail: f(
+                "rec.devart.detail",
+                &[
+                    &ByteSize(size).to_string(),
+                    &total.to_string(),
+                    &more_note(lang, sample.len(), total),
+                ],
+            ),
+            dockerfile_hint: t("rec.devart.hint"),
+            est_saved_bytes: size,
+            heuristic: false,
+            paths: sample,
+        });
     }
 
     // Cross-layer duplicate files (multi-stage builders that re-copied
@@ -839,36 +946,28 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
     }
 
     // Editor / OS junk that should be in .dockerignore.
-    {
-        let mut size = 0u64;
-        let mut paths: Vec<String> = Vec::new();
-        for l in &leaves {
-            if is_editor_os_junk(&l.path) {
-                size += l.size;
-                paths.push(l.path.clone());
-            }
-        }
-        if !paths.is_empty() {
-            let (sample, total) = truncate_sample(paths);
-            out.push(Recommendation {
-                category: CATEGORY_SIZE.into(),
-                severity: SEVERITY_LOW.into(),
-                id: "junk".into(),
-                title: t("rec.junk.title"),
-                detail: f(
-                    "rec.junk.detail",
-                    &[
-                        &ByteSize(size).to_string(),
-                        &total.to_string(),
-                        &more_note(lang, sample.len(), total),
-                    ],
-                ),
-                dockerfile_hint: t("rec.junk.hint"),
-                est_saved_bytes: size,
-                heuristic: false,
-                paths: sample,
-            });
-        }
+    if stats.junk.total > 0 {
+        let total = stats.junk.total;
+        let sample = stats.junk.sample;
+        let size = stats.junk.size;
+        out.push(Recommendation {
+            category: CATEGORY_SIZE.into(),
+            severity: SEVERITY_LOW.into(),
+            id: "junk".into(),
+            title: t("rec.junk.title"),
+            detail: f(
+                "rec.junk.detail",
+                &[
+                    &ByteSize(size).to_string(),
+                    &total.to_string(),
+                    &more_note(lang, sample.len(), total),
+                ],
+            ),
+            dockerfile_hint: t("rec.junk.hint"),
+            est_saved_bytes: size,
+            heuristic: false,
+            paths: sample,
+        });
     }
 
     // Slimmer base image opportunity.
@@ -977,132 +1076,100 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
 
     // ---- NECESSITY (heuristic) ---------------------------------------------
 
-    {
-        let mut size = 0u64;
-        let mut paths: Vec<String> = Vec::new();
-        for l in &leaves {
-            if is_build_only(&l.path) {
-                size += l.size;
-                paths.push(l.path.clone());
-            }
-        }
-        if !paths.is_empty() {
-            let (sample, total) = truncate_sample(paths);
-            out.push(Recommendation {
-                category: CATEGORY_NECESSITY.into(),
-                severity: SEVERITY_LOW.into(),
-                id: "buildonly".into(),
-                title: t("rec.buildonly.title"),
-                detail: f(
-                    "rec.buildonly.detail",
-                    &[
-                        &ByteSize(size).to_string(),
-                        &total.to_string(),
-                        &more_note(lang, sample.len(), total),
-                    ],
-                ),
-                dockerfile_hint: t("rec.buildonly.hint"),
-                est_saved_bytes: size,
-                heuristic: true,
-                paths: sample,
-            });
-        }
+    if stats.buildonly.total > 0 {
+        let total = stats.buildonly.total;
+        let sample = stats.buildonly.sample;
+        let size = stats.buildonly.size;
+        out.push(Recommendation {
+            category: CATEGORY_NECESSITY.into(),
+            severity: SEVERITY_LOW.into(),
+            id: "buildonly".into(),
+            title: t("rec.buildonly.title"),
+            detail: f(
+                "rec.buildonly.detail",
+                &[
+                    &ByteSize(size).to_string(),
+                    &total.to_string(),
+                    &more_note(lang, sample.len(), total),
+                ],
+            ),
+            dockerfile_hint: t("rec.buildonly.hint"),
+            est_saved_bytes: size,
+            heuristic: true,
+            paths: sample,
+        });
     }
 
-    {
-        let mut size = 0u64;
-        let mut paths: Vec<String> = Vec::new();
-        for l in &leaves {
-            if is_doc_or_locale(&l.path) {
-                size += l.size;
-                paths.push(l.path.clone());
-            }
-        }
-        if size > 1_000_000 {
-            let (sample, total) = truncate_sample(paths);
-            out.push(Recommendation {
-                category: CATEGORY_NECESSITY.into(),
-                severity: SEVERITY_LOW.into(),
-                id: "doclocale".into(),
-                title: t("rec.doclocale.title"),
-                detail: f(
-                    "rec.doclocale.detail",
-                    &[
-                        &ByteSize(size).to_string(),
-                        &total.to_string(),
-                        &more_note(lang, sample.len(), total),
-                    ],
-                ),
-                dockerfile_hint: t("rec.doclocale.hint"),
-                est_saved_bytes: size,
-                heuristic: true,
-                paths: sample,
-            });
-        }
+    if stats.doclocale.size > 1_000_000 {
+        let total = stats.doclocale.total;
+        let sample = stats.doclocale.sample;
+        let size = stats.doclocale.size;
+        out.push(Recommendation {
+            category: CATEGORY_NECESSITY.into(),
+            severity: SEVERITY_LOW.into(),
+            id: "doclocale".into(),
+            title: t("rec.doclocale.title"),
+            detail: f(
+                "rec.doclocale.detail",
+                &[
+                    &ByteSize(size).to_string(),
+                    &total.to_string(),
+                    &more_note(lang, sample.len(), total),
+                ],
+            ),
+            dockerfile_hint: t("rec.doclocale.hint"),
+            est_saved_bytes: size,
+            heuristic: true,
+            paths: sample,
+        });
     }
 
-    {
-        let mut size = 0u64;
-        let mut paths: Vec<String> = Vec::new();
-        for l in &leaves {
-            if is_log_or_temp(&l.path) {
-                size += l.size;
-                paths.push(l.path.clone());
-            }
-        }
-        if !paths.is_empty() {
-            let (sample, total) = truncate_sample(paths);
-            out.push(Recommendation {
-                category: CATEGORY_NECESSITY.into(),
-                severity: SEVERITY_LOW.into(),
-                id: "logtemp".into(),
-                title: t("rec.logtemp.title"),
-                detail: f(
-                    "rec.logtemp.detail",
-                    &[
-                        &ByteSize(size).to_string(),
-                        &total.to_string(),
-                        &more_note(lang, sample.len(), total),
-                    ],
-                ),
-                dockerfile_hint: t("rec.logtemp.hint"),
-                est_saved_bytes: size,
-                heuristic: true,
-                paths: sample,
-            });
-        }
+    if stats.logtemp.total > 0 {
+        let total = stats.logtemp.total;
+        let sample = stats.logtemp.sample;
+        let size = stats.logtemp.size;
+        out.push(Recommendation {
+            category: CATEGORY_NECESSITY.into(),
+            severity: SEVERITY_LOW.into(),
+            id: "logtemp".into(),
+            title: t("rec.logtemp.title"),
+            detail: f(
+                "rec.logtemp.detail",
+                &[
+                    &ByteSize(size).to_string(),
+                    &total.to_string(),
+                    &more_note(lang, sample.len(), total),
+                ],
+            ),
+            dockerfile_hint: t("rec.logtemp.hint"),
+            est_saved_bytes: size,
+            heuristic: true,
+            paths: sample,
+        });
     }
 
-    {
-        let mut size = 0u64;
-        let mut paths: Vec<String> = Vec::new();
-        for l in &leaves {
-            if is_toolchain_binary(&l.path) {
-                size += l.size;
-                paths.push(l.path.clone());
-            }
-        }
-        if !paths.is_empty() {
-            let (sample, total) = truncate_sample(paths);
-            out.push(Recommendation {
-                category: CATEGORY_NECESSITY.into(),
-                severity: SEVERITY_LOW.into(),
-                id: "toolchain".into(),
-                title: t("rec.toolchain.title"),
-                detail: f(
-                    "rec.toolchain.detail",
-                    &[
-                        &ByteSize(size).to_string(),
-                        &total.to_string(),
-                        &more_note(lang, sample.len(), total),
-                    ],
-                ),
-                dockerfile_hint: t("rec.toolchain.hint"),
-                est_saved_bytes: size,
-                heuristic: true,
-                paths: sample,
-            });
-        }
+    if stats.toolchain.total > 0 {
+        let total = stats.toolchain.total;
+        let sample = stats.toolchain.sample;
+        let size = stats.toolchain.size;
+        out.push(Recommendation {
+            category: CATEGORY_NECESSITY.into(),
+            severity: SEVERITY_LOW.into(),
+            id: "toolchain".into(),
+            title: t("rec.toolchain.title"),
+            detail: f(
+                "rec.toolchain.detail",
+                &[
+                    &ByteSize(size).to_string(),
+                    &total.to_string(),
+                    &more_note(lang, sample.len(), total),
+                ],
+            ),
+            dockerfile_hint: t("rec.toolchain.hint"),
+            est_saved_bytes: size,
+            heuristic: true,
+            paths: sample,
+        });
     }
 
     // ---- SECURITY -----------------------------------------------------------
@@ -1177,37 +1244,29 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
 
     // Secret files that are world-readable (others can read them).
     if !result.sensitive_files.is_empty() {
-        let wanted: HashSet<&str> = result
-            .sensitive_files
-            .iter()
-            .map(|s| s.path.as_str())
-            .collect();
-        let mut leaf_modes: HashMap<&str, &str> = HashMap::with_capacity(wanted.len());
-        for l in &leaves {
-            if wanted.contains(l.path.as_str()) {
-                leaf_modes.entry(l.path.as_str()).or_insert(l.mode.as_str());
-            }
-        }
-        let mut wr: Vec<String> = Vec::new();
+        let mut wr_total = 0usize;
+        let mut wr_sample: Vec<String> = Vec::new();
         for s in &result.sensitive_files {
-            if let Some(&mode) = leaf_modes.get(s.path.as_str()) {
+            if let Some(Some(mode)) = stats.sensitive_modes.get(s.path.as_str()) {
                 if is_world_readable(mode) {
-                    wr.push(format!("{} ({}, {})", s.path, s.reason, mode));
+                    wr_total += 1;
+                    if wr_sample.len() < PATH_SAMPLE_LIMIT {
+                        wr_sample.push(format!("{} ({}, {})", s.path, s.reason, mode));
+                    }
                 }
             }
         }
-        if !wr.is_empty() {
-            let (sample, total) = truncate_sample(wr);
+        if wr_total > 0 {
             out.push(Recommendation {
                 category: CATEGORY_SECURITY.into(),
                 severity: SEVERITY_HIGH.into(),
                 id: "worldread".into(),
                 title: t("rec.worldread.title"),
-                detail: f("rec.worldread.detail", &[&total.to_string()]),
+                detail: f("rec.worldread.detail", &[&wr_total.to_string()]),
                 dockerfile_hint: t("rec.worldread.hint"),
                 est_saved_bytes: 0,
                 heuristic: false,
-                paths: sample,
+                paths: wr_sample,
             });
         }
     }
@@ -1226,50 +1285,38 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
         });
     }
 
-    {
-        let mut setid: Vec<String> = Vec::new();
-        let mut ww: Vec<String> = Vec::new();
-        for l in &leaves {
-            if is_setuid_or_setgid(&l.mode) {
-                setid.push(format!("{} ({})", l.path, l.mode));
-            }
-            if is_world_writable_file(&l.mode) {
-                ww.push(format!("{} ({})", l.path, l.mode));
-            }
-        }
-        if !setid.is_empty() {
-            let (sample, total) = truncate_sample(setid);
-            let binword = if total == 1 {
-                t("word.binary_sg")
-            } else {
-                t("word.binary_pl")
-            };
-            out.push(Recommendation {
-                category: CATEGORY_SECURITY.into(),
-                severity: SEVERITY_MEDIUM.into(),
-                id: "setuid".into(),
-                title: t("rec.setuid.title"),
-                detail: f("rec.setuid.detail", &[&total.to_string(), &binword]),
-                dockerfile_hint: t("rec.setuid.hint"),
-                est_saved_bytes: 0,
-                heuristic: false,
-                paths: sample,
-            });
-        }
-        if !ww.is_empty() {
-            let (sample, total) = truncate_sample(ww);
-            out.push(Recommendation {
-                category: CATEGORY_SECURITY.into(),
-                severity: SEVERITY_MEDIUM.into(),
-                id: "worldwrite".into(),
-                title: t("rec.worldwrite.title"),
-                detail: f("rec.worldwrite.detail", &[&total.to_string()]),
-                dockerfile_hint: t("rec.worldwrite.hint"),
-                est_saved_bytes: 0,
-                heuristic: false,
-                paths: sample,
-            });
-        }
+    if stats.setid_total > 0 {
+        let total = stats.setid_total;
+        let binword = if total == 1 {
+            t("word.binary_sg")
+        } else {
+            t("word.binary_pl")
+        };
+        out.push(Recommendation {
+            category: CATEGORY_SECURITY.into(),
+            severity: SEVERITY_MEDIUM.into(),
+            id: "setuid".into(),
+            title: t("rec.setuid.title"),
+            detail: f("rec.setuid.detail", &[&total.to_string(), &binword]),
+            dockerfile_hint: t("rec.setuid.hint"),
+            est_saved_bytes: 0,
+            heuristic: false,
+            paths: stats.setid_sample,
+        });
+    }
+    if stats.ww_total > 0 {
+        let total = stats.ww_total;
+        out.push(Recommendation {
+            category: CATEGORY_SECURITY.into(),
+            severity: SEVERITY_MEDIUM.into(),
+            id: "worldwrite".into(),
+            title: t("rec.worldwrite.title"),
+            detail: f("rec.worldwrite.detail", &[&total.to_string()]),
+            dockerfile_hint: t("rec.worldwrite.hint"),
+            est_saved_bytes: 0,
+            heuristic: false,
+            paths: stats.ww_sample,
+        });
     }
 
     // Exposed service without HEALTHCHECK.
@@ -1357,22 +1404,13 @@ pub fn build_recommendations(result: &DockerAnalyzeResult, lang: Lang) -> Vec<Re
             })
             .count();
         if contributing >= 2 {
-            let mut reclaim: HashMap<&str, u64> = HashMap::new();
-            for l in &leaves {
-                if is_pkg_cache(&l.path)
-                    || is_dev_artifact(&l.path)
-                    || is_build_only(&l.path)
-                    || is_doc_or_locale(&l.path)
-                    || is_log_or_temp(&l.path)
-                    || is_editor_os_junk(&l.path)
-                {
-                    let e = reclaim.entry(l.path.as_str()).or_insert(0);
-                    *e = (*e).max(l.size);
-                }
-            }
+            let mut reclaim = stats.reclaim;
             for w in &summary.wasted_list {
-                let e = reclaim.entry(w.path.as_str()).or_insert(0);
-                *e = (*e).max(w.total_size);
+                if let Some(existing) = reclaim.get_mut(w.path.as_str()) {
+                    *existing = (*existing).max(w.total_size);
+                } else {
+                    reclaim.insert(w.path.clone(), w.total_size);
+                }
             }
             let net: u64 = reclaim.values().sum();
             if net > 0 {

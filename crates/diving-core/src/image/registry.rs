@@ -1,4 +1,7 @@
-use super::layer::{get_files_from_layer, ImageLayerInfo, TarIndex};
+use super::elf::EntrypointHints;
+use super::layer::{
+    get_files_from_layer_with_opts, ImageLayerInfo, LayerScanOptions, TarIndex, IO_BUF_SIZE,
+};
 use super::local::{read_oci_layout, LocalManifest, MANIFEST_ACCEPTS};
 use super::oci_image::{ImageConfig, ImageIndex, ImageManifest, ImageManifestLayer};
 use super::registry_auth::{
@@ -8,8 +11,8 @@ use super::registry_auth::{
 use super::scan::compression_label;
 use crate::error::{Error, IoSnafu, JsonSnafu, RequestSnafu, ResponseJsonSnafu, Result};
 use crate::store::{
-    save_blob_to_file, sha256_hex, sha256_hex_of_file, tmp_sibling_path, touch_blob_times,
-    CacheStore,
+    read_layer_cache, save_blob_to_file, sha256_hex, sha256_hex_of_file, tmp_sibling_path,
+    touch_blob_times, write_layer_cache, CacheStore, CachedLayerData, LAYER_CACHE_SCHEMA,
 };
 use crate::tl_info;
 use crate::trace::{clone_value_from_task_local, TRACE_ID};
@@ -23,19 +26,20 @@ use http::{Method, StatusCode};
 use lru::LruCache;
 use reqwest::Url;
 use ring::digest::{Context, SHA256};
+use rustc_hash::FxHashMap;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use snafu::ResultExt;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufReader, Read, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Read, Result as IoResult, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter as TokioBufWriter};
 use tokio::sync::{OnceCell as TokioOnceCell, Semaphore};
 use tracing::debug;
 
@@ -375,12 +379,85 @@ fn parse_oci_sha256_digest(entry: &str) -> Option<String> {
     }
 }
 
-fn cache_local_layer_blob(
+struct TeeHashingReader<R: Read, W: Write> {
+    inner: R,
+    writer: W,
+    hasher: Context,
+}
+
+impl<R: Read, W: Write> TeeHashingReader<R, W> {
+    fn new(inner: R, writer: W) -> Self {
+        Self {
+            inner,
+            writer,
+            hasher: Context::new(&SHA256),
+        }
+    }
+
+    fn drain_and_finish(mut self) -> IoResult<String> {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = self.inner.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            self.hasher.update(&buf[..n]);
+            self.writer.write_all(&buf[..n])?;
+        }
+        self.writer.flush()?;
+        Ok(hex::encode(self.hasher.finish().as_ref()))
+    }
+}
+
+impl<R: Read, W: Write> Read for TeeHashingReader<R, W> {
+    fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.hasher.update(&buf[..n]);
+            self.writer.write_all(&buf[..n])?;
+        }
+        Ok(n)
+    }
+}
+
+fn layer_info_from_cache(cached: CachedLayerData) -> ImageLayerInfo {
+    ImageLayerInfo {
+        size: cached.size,
+        unpack_size: cached.unpack_size,
+        files: cached.files,
+        os_release: cached.os_release,
+        content_secrets: cached.content_secrets,
+        file_hashes: cached.file_hashes,
+        unstripped_candidates: cached.unstripped_candidates,
+        preloaded_probes: FxHashMap::default(),
+    }
+}
+
+fn persist_layer_cache(store: &CacheStore, digest: &str, info: &ImageLayerInfo) {
+    if digest.is_empty() {
+        return;
+    }
+    let cached = CachedLayerData {
+        schema_version: LAYER_CACHE_SCHEMA,
+        size: info.size,
+        unpack_size: info.unpack_size,
+        files: info.files.clone(),
+        os_release: info.os_release.clone(),
+        content_secrets: info.content_secrets.clone(),
+        file_hashes: info.file_hashes.clone(),
+        unstripped_candidates: info.unstripped_candidates.clone(),
+    };
+    write_layer_cache(store, digest, &cached);
+}
+
+fn scan_and_cache_local_layer(
     index: &TarIndex,
     store: &CacheStore,
     entry: &str,
+    media_type: &str,
     size: u64,
-) -> Result<String> {
+    scan_opts: &LayerScanOptions<'_>,
+) -> Result<(ImageLayerInfo, String)> {
     if let Some(known) = parse_oci_sha256_digest(entry) {
         let dest = store.blob_path(&known);
         if fs::metadata(&dest)
@@ -388,30 +465,36 @@ fn cache_local_layer_blob(
             .unwrap_or(false)
         {
             touch_blob_times(&dest);
-            return Ok(known);
+            if let Some(cached) = read_layer_cache(store, &known) {
+                return Ok((layer_info_from_cache(cached), known));
+            }
+            let file = File::open(&dest).context(IoSnafu {})?;
+            let info = get_files_from_layer_with_opts(
+                BufReader::with_capacity(IO_BUF_SIZE, file),
+                media_type,
+                size,
+                scan_opts,
+            )?;
+            persist_layer_cache(store, &known, &info);
+            return Ok((info, known));
         }
     }
 
-    let (mut reader, _) = index.open_reader(entry)?;
+    let (reader, actual_size) = index.open_reader(entry)?;
+    let layer_size = if size > 0 { size } else { actual_size };
     let tmp = tmp_sibling_path(&store.blob_path("local-layer"));
-    let write_res = (|| -> Result<String> {
-        let mut out = File::create(&tmp).context(IoSnafu {})?;
-        let mut hasher = Context::new(&SHA256);
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = reader.read(&mut buf).context(IoSnafu {})?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            out.write_all(&buf[..n]).context(IoSnafu {})?;
-        }
-        out.flush().context(IoSnafu {})?;
-        drop(out);
-        let digest = format!("sha256:{}", hex::encode(hasher.finish().as_ref()));
+    let write_res = (|| -> Result<(ImageLayerInfo, String)> {
+        let out = File::create(&tmp).context(IoSnafu {})?;
+        let mut tee = TeeHashingReader::new(
+            BufReader::with_capacity(IO_BUF_SIZE, reader),
+            BufWriter::with_capacity(IO_BUF_SIZE, out),
+        );
+        let info = get_files_from_layer_with_opts(&mut tee, media_type, layer_size, scan_opts)?;
+        let hex_digest = tee.drain_and_finish().context(IoSnafu {})?;
+        let digest = format!("sha256:{hex_digest}");
         let dest = store.blob_path(&digest);
         if fs::metadata(&dest)
-            .map(|m| m.len() == size)
+            .map(|m| m.len() == layer_size)
             .unwrap_or(false)
         {
             let _ = fs::remove_file(&tmp);
@@ -419,7 +502,8 @@ fn cache_local_layer_blob(
         } else {
             fs::rename(&tmp, &dest).context(IoSnafu {})?;
         }
-        Ok(digest)
+        persist_layer_cache(store, &digest, &info);
+        Ok((info, digest))
     })();
     if write_res.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -786,9 +870,22 @@ impl RegistryClient {
     ) -> Result<()> {
         let tmp = tmp_sibling_path(path);
         let result = async {
-            self.stream_blob_with_retry(url, headers, origin_only_keys, fallback_rule_idx, &tmp)
+            let inline_hex = self
+                .stream_blob_with_retry(url, headers, origin_only_keys, fallback_rule_idx, &tmp)
                 .await?;
-            verify_blob_digest(&tmp, expected_digest).await?;
+            if let Some(actual) = inline_hex {
+                if let Some(expected) = expected_digest.strip_prefix("sha256:") {
+                    if !actual.eq_ignore_ascii_case(expected) {
+                        return Err(Error::Other {
+                            message: format!(
+                                "blob digest mismatch: expected sha256:{expected}, got sha256:{actual}"
+                            ),
+                        });
+                    }
+                }
+            } else {
+                verify_blob_digest(&tmp, expected_digest).await?;
+            }
             tokio::fs::rename(&tmp, path).await.context(IoSnafu {})
         }
         .await;
@@ -805,7 +902,7 @@ impl RegistryClient {
         origin_only_keys: &[String],
         fallback_rule_idx: Option<usize>,
         path: &Path,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         const MAX_ATTEMPTS: usize = 4;
         let mut downloaded: u64 = 0;
         for attempt in 1..=MAX_ATTEMPTS {
@@ -824,7 +921,7 @@ impl RegistryClient {
                 )
                 .await
             {
-                Ok(()) => return Ok(()),
+                Ok(inline_hex) => return Ok(inline_hex),
                 Err(err @ Error::Request { .. }) if attempt < MAX_ATTEMPTS => {
                     tl_info!(
                         url = url,
@@ -849,7 +946,7 @@ impl RegistryClient {
         fallback_rule_idx: Option<usize>,
         path: &Path,
         downloaded: &mut u64,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let resuming = *downloaded > 0;
         let resp = self
             .send_request(
@@ -861,7 +958,7 @@ impl RegistryClient {
             )
             .await?;
         let resumed = resuming && resp.status().as_u16() == StatusCode::PARTIAL_CONTENT.as_u16();
-        let mut file = if resumed {
+        let file = if resumed {
             let mut f = tokio::fs::OpenOptions::new()
                 .write(true)
                 .open(path)
@@ -875,14 +972,19 @@ impl RegistryClient {
             *downloaded = 0;
             tokio::fs::File::create(path).await.context(IoSnafu {})?
         };
+        let mut writer = TokioBufWriter::with_capacity(IO_BUF_SIZE, file);
+        let mut hasher = (!resumed).then(|| Context::new(&SHA256));
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.context(RequestSnafu { url: url.clone() })?;
-            file.write_all(&chunk).await.context(IoSnafu {})?;
+            if let Some(ctx) = hasher.as_mut() {
+                ctx.update(&chunk);
+            }
+            writer.write_all(&chunk).await.context(IoSnafu {})?;
             *downloaded += chunk.len() as u64;
         }
-        file.flush().await.context(IoSnafu {})?;
-        Ok(())
+        writer.flush().await.context(IoSnafu {})?;
+        Ok(hasher.map(|ctx| hex::encode(ctx.finish().as_ref())))
     }
 
     pub(crate) async fn get_manifest(
@@ -1025,8 +1127,10 @@ impl RegistryClient {
         &self,
         params: &DockerImageParams,
         layer: ImageManifestLayer,
+        entrypoint_hints: Arc<EntrypointHints>,
     ) -> Result<(ImageLayerInfo, Option<String>)> {
         let img = &params.img;
+        let verify_dup = params.verify_dup;
         if self.is_local() {
             let index = self.local_tar_index(img).await?;
             let media_type = layer.media_type.clone();
@@ -1035,14 +1139,36 @@ impl RegistryClient {
             let store = self.store.clone();
             let size = layer.size;
             return tokio::task::spawn_blocking(move || {
+                let scan_opts = LayerScanOptions {
+                    compute_hashes: verify_dup,
+                    entrypoint_hints: Some(entrypoint_hints.as_ref()),
+                };
                 if cache_blob {
-                    let cached_digest = cache_local_layer_blob(&index, &store, &digest, size)?;
-                    let file = File::open(store.blob_path(&cached_digest)).context(IoSnafu {})?;
-                    let info = get_files_from_layer(BufReader::new(file), &media_type, size)?;
+                    let (info, cached_digest) = scan_and_cache_local_layer(
+                        &index,
+                        &store,
+                        &digest,
+                        &media_type,
+                        size,
+                        &scan_opts,
+                    )?;
                     Ok((info, Some(cached_digest)))
                 } else {
-                    let (reader, size) = index.open_reader(&digest)?;
-                    let info = get_files_from_layer(BufReader::new(reader), &media_type, size)?;
+                    if let Some(known) = parse_oci_sha256_digest(&digest) {
+                        if let Some(cached) = read_layer_cache(&store, &known) {
+                            return Ok((layer_info_from_cache(cached), None));
+                        }
+                    }
+                    let (reader, actual_size) = index.open_reader(&digest)?;
+                    let info = get_files_from_layer_with_opts(
+                        BufReader::with_capacity(IO_BUF_SIZE, reader),
+                        &media_type,
+                        actual_size,
+                        &scan_opts,
+                    )?;
+                    if let Some(known) = parse_oci_sha256_digest(&digest) {
+                        persist_layer_cache(&store, &known, &info);
+                    }
                     Ok((info, None))
                 }
             })
@@ -1123,12 +1249,28 @@ impl RegistryClient {
         };
         let media_type = layer.media_type.clone();
         let digest = layer.digest.clone();
+        let store = self.store.clone();
+        let digest_for_task = digest.clone();
         let info = tokio::task::spawn_blocking(move || {
             if is_cached {
                 touch_blob_times(&path);
+                if let Some(cached) = read_layer_cache(&store, &digest_for_task) {
+                    return Ok(layer_info_from_cache(cached));
+                }
             }
             let file = File::open(&path).context(IoSnafu {})?;
-            get_files_from_layer(BufReader::new(file), &media_type, compressed_size)
+            let scan_opts = LayerScanOptions {
+                compute_hashes: verify_dup,
+                entrypoint_hints: Some(entrypoint_hints.as_ref()),
+            };
+            let info = get_files_from_layer_with_opts(
+                BufReader::with_capacity(IO_BUF_SIZE, file),
+                &media_type,
+                compressed_size,
+                &scan_opts,
+            )?;
+            persist_layer_cache(&store, &digest_for_task, &info);
+            Ok(info)
         })
         .await
         .map_err(|_| Error::Other {
@@ -1148,6 +1290,7 @@ impl RegistryClient {
         &self,
         params: &DockerImageParams,
         layers: &mut [ImageManifestLayer],
+        entrypoint_hints: Arc<EntrypointHints>,
     ) -> Result<Vec<ImageLayerInfo>> {
         if layers.len() > MAX_LAYERS_PER_IMAGE {
             return Err(Error::Other {
@@ -1169,11 +1312,14 @@ impl RegistryClient {
             let p = params.clone();
             let sem = sem.clone();
             let tid = trace_id.clone();
+            let hints = entrypoint_hints.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = sem.acquire().await.map_err(|_| Error::Other {
                     message: "layer semaphore closed".to_string(),
                 })?;
-                TRACE_ID.scope(tid, client.get_layer_files(&p, layer)).await
+                TRACE_ID
+                    .scope(tid, client.get_layer_files(&p, layer, hints))
+                    .await
             }));
         }
 

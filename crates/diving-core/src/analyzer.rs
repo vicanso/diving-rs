@@ -5,20 +5,25 @@ use crate::image::{
     match_host_specificity, parse_image_info, preview_image, registry_host, stream_file_from_layer,
     DockerAnalyzeResult, DockerConfig, ImageInfo, ImagePreview, LocalManifest, PipelineContext,
     PipelineOptions, RegistryCaches, RegistryCredentials, RegistryRule, RegistryRuleSet, TarIndex,
-    REGISTRY_LOCAL_CONTAINER, REGISTRY_LOCAL_DOCKER, REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN,
+    IO_BUF_SIZE, REGISTRY_LOCAL_CONTAINER, REGISTRY_LOCAL_DOCKER, REGISTRY_LOCAL_FILE,
+    REGISTRY_LOCAL_PODMAN,
 };
 use crate::sensitive::SensitivePatterns;
 use crate::store::{
-    is_safe_blob_id, sha256_hex, sha256_hex_of_reader, touch_blob_times, CacheConfig, CacheStore,
-    CleanupStats, RecentCache,
+    is_safe_blob_id, read_layer_cache, sha256_hex, sha256_hex_of_reader, touch_blob_times,
+    CacheConfig, CacheStore, CleanupStats, RecentCache,
 };
 use crate::trace::{clone_value_from_task_local, TRACE_ID};
 use diving_model::{
-    build_recommendations, diff_images_with_opener, DiffOptions, ImageDiff, Lang, ProgressCallback,
+    build_recommendations, diff_images_with_batch_opener, DiffOptions, ImageDiff, ImageLayer, Lang,
+    ProgressCallback,
 };
 use futures::future::{try_join, FutureExt, Shared};
+use hex::encode as hex_encode;
+use num_cpus::get as num_cpus_get;
 use reqwest::redirect::Policy as RedirectPolicy;
 use reqwest::{Certificate, Client};
+use rustc_hash::FxHashMap;
 use rustls::crypto::CryptoProvider;
 use serde_json::from_slice;
 use snafu::ResultExt;
@@ -30,7 +35,9 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::result::Result as StdResult;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex as TokioMutex, Semaphore};
 
@@ -476,6 +483,77 @@ pub struct Analyzer {
     inner: Arc<AnalyzerInner>,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn hash_diff_layer_job(
+    store: &CacheStore,
+    is_target: bool,
+    layer: &ImageLayer,
+    paths: &HashSet<String>,
+    base_tar: &Option<String>,
+    target_tar: &Option<String>,
+    base_index_cell: &StdMutex<Option<Option<TarIndex>>>,
+    target_index_cell: &StdMutex<Option<Option<TarIndex>>>,
+) -> Option<HashMap<String, String>> {
+    if is_safe_blob_id(&layer.digest) {
+        let mut resolved = HashMap::new();
+        let mut remaining: HashSet<String> = HashSet::new();
+        if let Some(cached) = read_layer_cache(store, &layer.digest) {
+            let mut map: FxHashMap<&str, &[u8; 32]> =
+                FxHashMap::with_capacity_and_hasher(cached.file_hashes.len(), Default::default());
+            for (p, h) in &cached.file_hashes {
+                map.insert(p.as_str(), h);
+            }
+            for target in paths {
+                let norm = target.trim_start_matches("./").trim_start_matches('/');
+                if let Some(bytes) = map.get(target.as_str()).or_else(|| map.get(norm)) {
+                    resolved.insert(target.clone(), hex_encode(*bytes));
+                } else {
+                    remaining.insert(target.clone());
+                }
+            }
+            if remaining.is_empty() {
+                return Some(resolved);
+            }
+        }
+        let target_set = if resolved.is_empty() {
+            paths
+        } else {
+            &remaining
+        };
+        let blob = store.blob_path(&layer.digest);
+        if let Ok(file) = File::open(&blob) {
+            touch_blob_times(&blob);
+            let hashed = hash_files_from_layer(
+                BufReader::with_capacity(IO_BUF_SIZE, file),
+                &layer.media_type,
+                target_set,
+            )
+            .ok()?;
+            resolved.extend(hashed);
+            return Some(resolved);
+        }
+    }
+    let (tar_path, index_cell) = if is_target {
+        (target_tar, target_index_cell)
+    } else {
+        (base_tar, base_index_cell)
+    };
+    let archive_path = tar_path.as_deref()?;
+    let reader = {
+        let mut guard = index_cell.lock().ok()?;
+        let index = guard
+            .get_or_insert_with(|| TarIndex::build(archive_path).ok())
+            .as_ref()?;
+        open_tar_index_layer(index, &layer.digest).ok()?
+    };
+    hash_files_from_layer(
+        BufReader::with_capacity(IO_BUF_SIZE, reader),
+        &layer.media_type,
+        paths,
+    )
+    .ok()
+}
+
 impl Analyzer {
     pub fn builder() -> AnalyzerBuilder {
         AnalyzerBuilder::default()
@@ -779,46 +857,48 @@ impl Analyzer {
         let store = self.inner.store.clone();
 
         tokio::task::spawn_blocking(move || {
-            let mut base_index: Option<Option<TarIndex>> = None;
-            let mut target_index: Option<Option<TarIndex>> = None;
-            diff_images_with_opener(
-                &base_res,
-                &target_res,
-                &diff_opts,
-                true,
-                |is_target, layer, paths| {
-                    if is_safe_blob_id(&layer.digest) {
-                        let blob = store.blob_path(&layer.digest);
-                        if let Ok(file) = File::open(&blob) {
-                            touch_blob_times(&blob);
-                            return hash_files_from_layer(
-                                BufReader::new(file),
-                                &layer.media_type,
-                                paths,
-                            )
-                            .ok();
-                        }
+            let base_index_cell: StdMutex<Option<Option<TarIndex>>> = StdMutex::new(None);
+            let target_index_cell: StdMutex<Option<Option<TarIndex>>> = StdMutex::new(None);
+            diff_images_with_batch_opener(&base_res, &target_res, &diff_opts, true, |jobs| {
+                let mut out: Vec<Option<HashMap<String, String>>> = vec![None; jobs.len()];
+                if jobs.is_empty() {
+                    return out;
+                }
+                let next = AtomicUsize::new(0);
+                let workers = num_cpus_get().max(1).min(jobs.len());
+                let results_mutex = StdMutex::new(&mut out);
+                thread::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|| {
+                            let mut local: Vec<(usize, Option<HashMap<String, String>>)> =
+                                Vec::new();
+                            loop {
+                                let idx = next.fetch_add(1, Ordering::Relaxed);
+                                let Some(&(is_target, _, layer, ref paths)) = jobs.get(idx) else {
+                                    break;
+                                };
+                                let res = hash_diff_layer_job(
+                                    &store,
+                                    is_target,
+                                    layer,
+                                    paths,
+                                    &base_tar,
+                                    &target_tar,
+                                    &base_index_cell,
+                                    &target_index_cell,
+                                );
+                                local.push((idx, res));
+                            }
+                            if let Ok(mut guard) = results_mutex.lock() {
+                                for (idx, val) in local {
+                                    guard[idx] = val;
+                                }
+                            }
+                        });
                     }
-                    let (tar_path, index_cache) = if is_target {
-                        (&target_tar, &mut target_index)
-                    } else {
-                        (&base_tar, &mut base_index)
-                    };
-                    if let Some(archive_path) = tar_path {
-                        let index = index_cache
-                            .get_or_insert_with(|| TarIndex::build(archive_path).ok())
-                            .as_ref()?;
-                        let reader = open_tar_index_layer(index, &layer.digest).ok()?;
-                        return hash_files_from_layer(
-                            BufReader::new(reader),
-                            &layer.media_type,
-                            paths,
-                        )
-                        .ok();
-                    }
-                    None
-                },
-            )
+                });
+                out
+            })
         })
         .await
         .map_err(|e| Error::Other {
@@ -837,7 +917,12 @@ impl Analyzer {
         let path = self.layer_blob_path(layer_digest)?;
         let file = File::open(&path).context(IoSnafu {})?;
         touch_blob_times(&path);
-        get_file_content_from_layer(BufReader::new(file), media_type, file_path, max_bytes)
+        get_file_content_from_layer(
+            BufReader::with_capacity(IO_BUF_SIZE, file),
+            media_type,
+            file_path,
+            max_bytes,
+        )
     }
 
     /// Stream a file's bytes (up to `max_bytes`) in chunks from a cached layer blob.
@@ -856,7 +941,7 @@ impl Analyzer {
         let file = File::open(&path).context(IoSnafu {})?;
         touch_blob_times(&path);
         stream_file_from_layer(
-            BufReader::new(file),
+            BufReader::with_capacity(IO_BUF_SIZE, file),
             media_type,
             file_path,
             max_bytes,
@@ -875,7 +960,12 @@ impl Analyzer {
         let path = self.layer_blob_path(layer_digest)?;
         let file = File::open(&path).context(IoSnafu {})?;
         touch_blob_times(&path);
-        get_file_head_from_layer(BufReader::new(file), media_type, file_path, limit)
+        get_file_head_from_layer(
+            BufReader::with_capacity(IO_BUF_SIZE, file),
+            media_type,
+            file_path,
+            limit,
+        )
     }
 
     fn open_local_layer_reader(
@@ -893,12 +983,18 @@ impl Analyzer {
             let blob = self.inner.store.blob_path(layer_digest);
             if let Ok(file) = File::open(&blob) {
                 touch_blob_times(&blob);
-                return Ok(BufReader::new(LocalLayerReader::Blob(file)));
+                return Ok(BufReader::with_capacity(
+                    IO_BUF_SIZE,
+                    LocalLayerReader::Blob(file),
+                ));
             }
         }
         let index = TarIndex::build(archive_path)?;
         let reader = open_tar_index_layer(&index, layer_digest)?;
-        Ok(BufReader::new(LocalLayerReader::Entry(reader)))
+        Ok(BufReader::with_capacity(
+            IO_BUF_SIZE,
+            LocalLayerReader::Entry(reader),
+        ))
     }
 
     /// Read a file's full bytes (up to `max_bytes`) from a layer inside a local `file://` archive or directory.

@@ -1,12 +1,15 @@
 //! Pure OCI / analysis result data structures and local runtime models.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::ops::Bound::{Included, Unbounded};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
-use serde::{Deserialize, Serialize};
+use rustc_hash::FxHashMap;
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
 use crate::recommend::Recommendation;
@@ -85,14 +88,19 @@ pub struct FinalFile {
 /// The filesystem a container sees, from the per-layer file trees.
 pub fn final_filesystem(file_tree_list: &[Vec<FileTreeItem>]) -> BTreeMap<String, FinalFile> {
     let mut files: BTreeMap<String, FinalFile> = BTreeMap::new();
+    let mut path_buf = String::with_capacity(128);
+    let mut prefix_buf = String::with_capacity(128);
+    let mut removed: Vec<String> = Vec::new();
+    let mut added: Vec<(String, &FileTreeItem)> = Vec::new();
     for (layer, tree) in file_tree_list.iter().enumerate() {
-        let mut removed: Vec<String> = Vec::new();
-        let mut added: Vec<(String, &FileTreeItem)> = Vec::new();
-        collect_layer_entries(tree, "", &mut removed, &mut added);
-        for path in removed {
-            remove_subtree(&mut files, &path);
+        removed.clear();
+        added.clear();
+        path_buf.clear();
+        collect_layer_entries(tree, &mut path_buf, &mut removed, &mut added);
+        for path in removed.drain(..) {
+            remove_subtree(&mut files, &path, &mut prefix_buf);
         }
-        for (path, item) in added {
+        for (path, item) in added.drain(..) {
             files.insert(
                 path,
                 FinalFile {
@@ -107,12 +115,14 @@ pub fn final_filesystem(file_tree_list: &[Vec<FileTreeItem>]) -> BTreeMap<String
     files
 }
 
-fn remove_subtree(files: &mut BTreeMap<String, FinalFile>, path: &str) {
+fn remove_subtree(files: &mut BTreeMap<String, FinalFile>, path: &str, prefix_buf: &mut String) {
     files.remove(path);
-    let below = format!("{path}/");
+    prefix_buf.clear();
+    prefix_buf.push_str(path);
+    prefix_buf.push('/');
     let doomed: Vec<String> = files
-        .range(below.clone()..)
-        .take_while(|(p, _)| p.starts_with(&below))
+        .range::<str, _>((Included(prefix_buf.as_str()), Unbounded))
+        .take_while(|(p, _)| p.starts_with(prefix_buf.as_str()))
         .map(|(p, _)| p.clone())
         .collect();
     for p in doomed {
@@ -122,25 +132,28 @@ fn remove_subtree(files: &mut BTreeMap<String, FinalFile>, path: &str) {
 
 fn collect_layer_entries<'a>(
     items: &'a [FileTreeItem],
-    parent: &str,
+    path_buf: &mut String,
     removed: &mut Vec<String>,
     added: &mut Vec<(String, &'a FileTreeItem)>,
 ) {
     for item in items {
-        let path = match (parent, item.name.as_str()) {
-            ("", ".") => String::new(),
-            ("", name) => name.to_string(),
-            (parent, name) => format!("{parent}/{name}"),
-        };
-        if item.op == Op::Removed && !path.is_empty() {
-            removed.push(path.clone());
+        let saved_len = path_buf.len();
+        let is_root_dot = saved_len == 0 && item.name == ".";
+        if !is_root_dot && !item.name.is_empty() {
+            if saved_len > 0 {
+                path_buf.push('/');
+            }
+            path_buf.push_str(&item.name);
+        }
+        if item.op == Op::Removed && !path_buf.is_empty() {
+            removed.push(path_buf.clone());
         }
         if !item.children.is_empty() {
-            collect_layer_entries(&item.children, &path, removed, added);
-        } else if path.is_empty() {
-        } else if item.op != Op::Removed {
-            added.push((path, item));
+            collect_layer_entries(&item.children, path_buf, removed, added);
+        } else if !path_buf.is_empty() && item.op != Op::Removed {
+            added.push((path_buf.clone(), item));
         }
+        path_buf.truncate(saved_len);
     }
 }
 
@@ -276,14 +289,98 @@ pub struct DockerAnalyzeSummary {
     pub score: u64,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// Borrowed full-analysis JSON report view without intermediate map buffering.
+#[derive(Debug)]
 pub struct AnalyzeReport<'a> {
-    #[serde(flatten)]
     pub result: &'a DockerAnalyzeResult,
     pub efficiency_score: u64,
     pub wasted_size: u64,
     pub wasted_percent: f64,
+}
+
+/// Borrowed slim-analysis JSON report view omitting `fileTreeList` without cloning `DockerAnalyzeResult`.
+#[derive(Debug)]
+pub struct AnalyzeReportWithoutTrees<'a> {
+    pub result: &'a DockerAnalyzeResult,
+    pub efficiency_score: u64,
+    pub wasted_size: u64,
+    pub wasted_percent: f64,
+}
+
+fn serialize_analyze_report<S: Serializer>(
+    res: &DockerAnalyzeResult,
+    efficiency_score: u64,
+    wasted_size: u64,
+    wasted_percent: f64,
+    include_trees: bool,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let field_count = 29 + usize::from(res.stale_as_of.is_some());
+    let mut state = serializer.serialize_struct("AnalyzeReport", field_count)?;
+    state.serialize_field("name", &res.name)?;
+    state.serialize_field("arch", &res.arch)?;
+    state.serialize_field("os", &res.os)?;
+    state.serialize_field("user", &res.user)?;
+    state.serialize_field("envs", &res.envs)?;
+    state.serialize_field("labels", &res.labels)?;
+    state.serialize_field("dockerfile", &res.dockerfile)?;
+    state.serialize_field("baseOs", &res.base_os)?;
+    state.serialize_field("supportedArchs", &res.supported_archs)?;
+    state.serialize_field("layers", &res.layers)?;
+    state.serialize_field("size", &res.size)?;
+    state.serialize_field("totalSize", &res.total_size)?;
+    if include_trees {
+        state.serialize_field("fileTreeList", &res.file_tree_list)?;
+    } else {
+        const EMPTY_TREES: &[Vec<FileTreeItem>] = &[];
+        state.serialize_field("fileTreeList", EMPTY_TREES)?;
+    }
+    state.serialize_field("fileSummaryList", &res.file_summary_list)?;
+    state.serialize_field("bigModifiedFileList", &res.big_modified_file_list)?;
+    state.serialize_field("sensitiveFiles", &res.sensitive_files)?;
+    state.serialize_field("tags", &res.tags)?;
+    state.serialize_field("recommendations", &res.recommendations)?;
+    state.serialize_field("duplicateGroups", &res.duplicate_groups)?;
+    state.serialize_field("runtimeCompat", &res.runtime_compat)?;
+    state.serialize_field("unstrippedBinaries", &res.unstripped_binaries)?;
+    state.serialize_field("hasHealthcheck", &res.has_healthcheck)?;
+    state.serialize_field("exposedPorts", &res.exposed_ports)?;
+    state.serialize_field("entrypoint", &res.entrypoint)?;
+    state.serialize_field("cmd", &res.cmd)?;
+    state.serialize_field("workingDir", &res.working_dir)?;
+    if let Some(stale) = &res.stale_as_of {
+        state.serialize_field("staleAsOf", stale)?;
+    }
+    state.serialize_field("efficiencyScore", &efficiency_score)?;
+    state.serialize_field("wastedSize", &wasted_size)?;
+    state.serialize_field("wastedPercent", &wasted_percent)?;
+    state.end()
+}
+
+impl Serialize for AnalyzeReport<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_analyze_report(
+            self.result,
+            self.efficiency_score,
+            self.wasted_size,
+            self.wasted_percent,
+            true,
+            serializer,
+        )
+    }
+}
+
+impl Serialize for AnalyzeReportWithoutTrees<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_analyze_report(
+            self.result,
+            self.efficiency_score,
+            self.wasted_size,
+            self.wasted_percent,
+            false,
+            serializer,
+        )
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -301,6 +398,19 @@ impl DockerAnalyzeResult {
     /// Wrap `self` with derived efficiency numbers for JSON serialization.
     pub fn report<'a>(&'a self, summary: &DockerAnalyzeSummary) -> AnalyzeReport<'a> {
         AnalyzeReport {
+            result: self,
+            efficiency_score: summary.score,
+            wasted_size: summary.wasted_size,
+            wasted_percent: summary.wasted_percent,
+        }
+    }
+
+    /// Wrap `self` with derived efficiency numbers while omitting `fileTreeList` without cloning.
+    pub fn report_without_trees<'a>(
+        &'a self,
+        summary: &DockerAnalyzeSummary,
+    ) -> AnalyzeReportWithoutTrees<'a> {
+        AnalyzeReportWithoutTrees {
             result: self,
             efficiency_score: summary.score,
             wasted_size: summary.wasted_size,
@@ -344,7 +454,8 @@ impl DockerAnalyzeResult {
 
     pub fn summary(&self) -> DockerAnalyzeSummary {
         let mut wasted_list: Vec<ImageFileWastedSummary> = vec![];
-        let mut path_index: HashMap<&str, usize> = HashMap::new();
+        let mut path_index: FxHashMap<&str, usize> =
+            FxHashMap::with_capacity_and_hasher(self.file_summary_list.len(), Default::default());
         let mut wasted_size = 0;
         for file in self.file_summary_list.iter() {
             let info = &file.info;
@@ -794,6 +905,43 @@ mod tests {
             assert!(two_hours > two_days);
         }
         assert_eq!(parse_created_timestamp("not a date"), None);
+    }
+
+    #[test]
+    fn analyze_report_serializes_matching_flattened_schema() {
+        use serde_json::{to_value, Value};
+
+        let result = DockerAnalyzeResult {
+            name: "app:1".into(),
+            arch: "amd64".into(),
+            base_os: "Debian".into(),
+            total_size: 100,
+            file_tree_list: vec![vec![leaf("a", 50, Op::None)]],
+            stale_as_of: Some("2025-01-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        let summary = DockerAnalyzeSummary {
+            score: 98,
+            wasted_size: 2,
+            wasted_percent: 0.02,
+            ..Default::default()
+        };
+        let v_full: Value = to_value(result.report(&summary)).unwrap();
+        let obj = v_full.as_object().unwrap();
+        assert_eq!(obj["name"], "app:1");
+        assert_eq!(obj["baseOs"], "Debian");
+        assert_eq!(obj["efficiencyScore"], 98);
+        assert_eq!(obj["wastedSize"], 2);
+        assert_eq!(obj["staleAsOf"], "2025-01-01T00:00:00Z");
+        assert_eq!(obj["fileTreeList"].as_array().unwrap().len(), 1);
+
+        let v_notree: Value = to_value(result.report_without_trees(&summary)).unwrap();
+        assert!(v_notree["fileTreeList"].as_array().unwrap().is_empty());
+
+        let mut no_stale = result.clone();
+        no_stale.stale_as_of = None;
+        let v_clean: Value = to_value(no_stale.report(&summary)).unwrap();
+        assert!(!v_clean.as_object().unwrap().contains_key("staleAsOf"));
     }
 
     #[test]

@@ -32,74 +32,89 @@ impl FsNode {
 
 /// Merges per-layer file trees into the final visible container filesystem.
 pub fn build_final_tree(file_tree_list: &[Vec<FileTreeItem>]) -> FsNode {
-    fn collect_layer(
-        items: &[FileTreeItem],
-        segments: &[String],
-        removed: &mut Vec<Vec<String>>,
-        added: &mut Vec<(Vec<String>, u64)>,
+    fn collect_layer<'a>(
+        items: &'a [FileTreeItem],
+        stack: &mut Vec<&'a str>,
+        removed: &mut Vec<Vec<&'a str>>,
+        added: &mut Vec<(Vec<&'a str>, u64)>,
     ) {
         for item in items {
-            let next: Vec<String> = if segments.is_empty() && item.name == "." {
-                Vec::new()
-            } else {
-                let mut v = segments.to_vec();
-                v.push(item.name.clone());
-                v
-            };
+            let pushed = !(stack.is_empty() && item.name == ".");
+            if pushed {
+                stack.push(item.name.as_str());
+            }
 
-            if item.op == Op::Removed && !next.is_empty() && !item.name.is_empty() {
-                removed.push(next.clone());
+            if item.op == Op::Removed && !stack.is_empty() && !item.name.is_empty() {
+                removed.push(stack.clone());
             }
 
             if !item.children.is_empty() {
-                collect_layer(&item.children, &next, removed, added);
-            } else if next.is_empty() || item.name.is_empty() {
+                collect_layer(&item.children, stack, removed, added);
+            } else if stack.is_empty() || item.name.is_empty() {
                 // Opaque whiteout marker on root itself — skip.
             } else if item.op != Op::Removed {
-                added.push((next, item.size));
+                added.push((stack.clone(), item.size));
+            }
+
+            if pushed {
+                stack.pop();
             }
         }
     }
 
-    fn delete_path(node: &mut FsNode, segments: &[String]) {
+    fn delete_path(node: &mut FsNode, segments: &[&str]) {
         if segments.is_empty() {
             return;
         }
         let mut cursor = node;
-        for seg in &segments[..segments.len() - 1] {
+        for &seg in &segments[..segments.len() - 1] {
             let Some(child) = cursor.children.get_mut(seg) else {
                 return;
             };
             cursor = child;
         }
-        if let Some(last) = segments.last() {
+        if let Some(&last) = segments.last() {
             cursor.children.remove(last);
         }
     }
 
-    fn insert_file(node: &mut FsNode, segments: &[String], size: u64, layer: usize) {
+    fn insert_file(
+        node: &mut FsNode,
+        segments: &[&str],
+        size: u64,
+        layer: usize,
+        path_buf: &mut String,
+    ) {
         if segments.is_empty() {
             return;
         }
+        path_buf.clear();
         let mut cursor = node;
-        for idx in 0..(segments.len() - 1) {
-            let name = &segments[idx];
-            let sub_path = segments[..=idx].join("/");
-            let needs_dir = cursor.children.get(name).is_none_or(|c| c.layer.is_some());
-            if needs_dir {
-                cursor
-                    .children
-                    .insert(name.clone(), FsNode::new_dir(name.clone(), sub_path));
+        for &seg in &segments[..segments.len() - 1] {
+            if !path_buf.is_empty() {
+                path_buf.push('/');
             }
-            cursor = cursor.children.get_mut(name).expect("inserted directory");
+            path_buf.push_str(seg);
+            let needs_dir = cursor.children.get(seg).is_none_or(|c| c.layer.is_some());
+            if needs_dir {
+                cursor.children.insert(
+                    seg.to_owned(),
+                    FsNode::new_dir(seg.to_owned(), path_buf.clone()),
+                );
+            }
+            cursor = cursor.children.get_mut(seg).expect("inserted directory");
             cursor.layer = None;
         }
-        let file_name = segments[segments.len() - 1].clone();
+        let file_name = segments[segments.len() - 1];
+        if !path_buf.is_empty() {
+            path_buf.push('/');
+        }
+        path_buf.push_str(file_name);
         cursor.children.insert(
-            file_name.clone(),
+            file_name.to_owned(),
             FsNode {
-                name: file_name,
-                path: segments.join("/"),
+                name: file_name.to_owned(),
+                path: path_buf.clone(),
                 size,
                 layer: Some(layer),
                 children: BTreeMap::new(),
@@ -120,15 +135,20 @@ pub fn build_final_tree(file_tree_list: &[Vec<FileTreeItem>]) -> FsNode {
     }
 
     let mut root = FsNode::new_dir("/".to_owned(), String::new());
+    let mut stack = Vec::with_capacity(8);
+    let mut removed = Vec::new();
+    let mut added = Vec::new();
+    let mut path_buf = String::with_capacity(128);
     for (layer_idx, tree) in file_tree_list.iter().enumerate() {
-        let mut removed = Vec::new();
-        let mut added = Vec::new();
-        collect_layer(tree, &[], &mut removed, &mut added);
-        for segs in removed {
+        stack.clear();
+        removed.clear();
+        added.clear();
+        collect_layer(tree, &mut stack, &mut removed, &mut added);
+        for segs in removed.drain(..) {
             delete_path(&mut root, &segs);
         }
-        for (segs, size) in added {
-            insert_file(&mut root, &segs, size, layer_idx);
+        for (segs, size) in added.drain(..) {
+            insert_file(&mut root, &segs, size, layer_idx, &mut path_buf);
         }
     }
     rollup(&mut root);
@@ -212,23 +232,12 @@ pub fn squarify(values: &[f64], w: f32, h: f32) -> Vec<TreemapRect> {
         ];
     }
 
-    fn worst(row: &[f64], side: f64) -> f64 {
-        let sum: f64 = row.iter().sum();
-        if sum <= 0.0 || side <= 0.0 {
+    fn worst_stats(sum: f64, min_v: f64, max_v: f64, side2: f64) -> f64 {
+        if sum <= 0.0 || side2 <= 0.0 || min_v <= 0.0 {
             return f64::INFINITY;
         }
-        let mut max_v = 0.0f64;
-        let mut min_v = f64::INFINITY;
-        for &v in row {
-            max_v = max_v.max(v);
-            min_v = min_v.min(v);
-        }
-        if min_v <= 0.0 {
-            return f64::INFINITY;
-        }
-        let s2 = side * side;
         let sum2 = sum * sum;
-        ((s2 * max_v) / sum2).max(sum2 / (s2 * min_v))
+        ((side2 * max_v) / sum2).max(sum2 / (side2 * min_v))
     }
 
     let scale = (w as f64 * h as f64) / total;
@@ -252,24 +261,33 @@ pub fn squarify(values: &[f64], w: f32, h: f32) -> Vec<TreemapRect> {
             continue;
         }
         let side = width.min(height).max(1e-6);
-        let mut row = vec![areas[i]];
+        let side2 = side * side;
+        let mut row_sum = areas[i];
+        let mut row_min = areas[i];
+        let mut row_max = areas[i];
         let mut j = i + 1;
         while j < areas.len() && areas[j] > 0.0 {
-            let mut next_row = row.clone();
-            next_row.push(areas[j]);
-            if worst(&next_row, side) <= worst(&row, side) {
-                row = next_row;
+            let next = areas[j];
+            let next_sum = row_sum + next;
+            let next_min = row_min.min(next);
+            let next_max = row_max.max(next);
+            if worst_stats(next_sum, next_min, next_max, side2)
+                <= worst_stats(row_sum, row_min, row_max, side2)
+            {
+                row_sum = next_sum;
+                row_min = next_min;
+                row_max = next_max;
                 j += 1;
             } else {
                 break;
             }
         }
 
-        let sum: f64 = row.iter().sum();
+        let row = &areas[i..j];
         if width >= height {
-            let col_w = (sum / height.max(1e-6)).min(width);
+            let col_w = (row_sum / height.max(1e-6)).min(width);
             let mut cy = y;
-            for area in row {
+            for &area in row {
                 let rh = area / col_w.max(1e-6);
                 rects.push(TreemapRect {
                     x: x as f32,
@@ -282,9 +300,9 @@ pub fn squarify(values: &[f64], w: f32, h: f32) -> Vec<TreemapRect> {
             x += col_w;
             width = (width - col_w).max(0.0);
         } else {
-            let row_h = (sum / width.max(1e-6)).min(height);
+            let row_h = (row_sum / width.max(1e-6)).min(height);
             let mut cx = x;
-            for area in row {
+            for &area in row {
                 let rw = area / row_h.max(1e-6);
                 rects.push(TreemapRect {
                     x: cx as f32,

@@ -1,15 +1,24 @@
+use super::elf::{
+    is_executable_bits, is_shared_object, strip_savings, EntrypointHints, MAX_BINARY_BYTES,
+    MAX_STRIP_CANDIDATE_BYTES, MIN_STRIP_CANDIDATE_BYTES, MIN_STRIP_SAVINGS,
+};
+use super::oci_image::MIN_DUP_FILE_SIZE;
 use super::ImageFileInfo;
 use crate::error::{Error, IoSnafu, Result, TarSnafu};
 use crate::sensitive::{scan_content_secrets, should_scan_content};
+use crate::store::LayerUnstrippedEntry;
 use flate2::read::MultiGzDecoder as GzipDecoder;
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use snafu::ResultExt;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom, Take};
+use std::fs::{read_dir, File};
+use std::io::{BufReader, Read, Result as IoResult, Seek, SeekFrom, Take};
 use std::path::Path;
-use tar::{Archive, EntryType};
+use std::str::from_utf8;
+use tar::{Archive, EntryType, Header};
 
+pub(crate) const IO_BUF_SIZE: usize = 256 * 1024;
 const MAX_TAR_ENTRIES: usize = 500_000;
 const MAX_LAYER_UNPACK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
@@ -27,7 +36,7 @@ impl<R: Read> CountingReader<R> {
 }
 
 impl<R: Read> Read for CountingReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
         let n = self.inner.read(buf)?;
         self.count = self.count.saturating_add(n as u64);
         if self.count > MAX_LAYER_UNPACK_BYTES {
@@ -71,10 +80,74 @@ fn file_type_bits(entry_type: EntryType) -> u32 {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct LayerScanOptions<'a> {
+    pub(crate) compute_hashes: bool,
+    pub(crate) entrypoint_hints: Option<&'a EntrypointHints>,
+}
+
+fn format_unix_mode(mode: u32) -> String {
+    match mode {
+        0o100644 => return "-rw-r--r--".to_owned(),
+        0o100755 => return "-rwxr-xr-x".to_owned(),
+        0o120777 => return "lrwxrwxrwx".to_owned(),
+        0o100600 => return "-rw-------".to_owned(),
+        0o100444 => return "-r--r--r--".to_owned(),
+        0o100664 => return "-rw-rw-r--".to_owned(),
+        0o100775 => return "-rwxrwxr-x".to_owned(),
+        0o040755 => return "drwxr-xr-x".to_owned(),
+        0o100640 => return "-rw-r-----".to_owned(),
+        0o100750 => return "-rwxr-x---".to_owned(),
+        0o104755 => return "-rwsr-xr-x".to_owned(),
+        0o100666 => return "-rw-rw-rw-".to_owned(),
+        0o100777 => return "-rwxrwxrwx".to_owned(),
+        _ => {}
+    }
+    let mut out = [b'-'; 10];
+    out[0] = match mode & 0o170000 {
+        0o040000 => b'd',
+        0o120000 => b'l',
+        0o020000 => b'c',
+        0o060000 => b'b',
+        0o010000 => b'p',
+        0o140000 => b's',
+        _ => b'-',
+    };
+    let rwx = |dst: &mut [u8], bits: u32, special: bool, special_char: u8, special_upper: u8| {
+        dst[0] = if (bits & 4) != 0 { b'r' } else { b'-' };
+        dst[1] = if (bits & 2) != 0 { b'w' } else { b'-' };
+        dst[2] = match ((bits & 1) != 0, special) {
+            (true, true) => special_char,
+            (false, true) => special_upper,
+            (true, false) => b'x',
+            (false, false) => b'-',
+        };
+    };
+    rwx(
+        &mut out[1..4],
+        (mode >> 6) & 7,
+        (mode & 0o4000) != 0,
+        b's',
+        b'S',
+    );
+    rwx(
+        &mut out[4..7],
+        (mode >> 3) & 7,
+        (mode & 0o2000) != 0,
+        b's',
+        b'S',
+    );
+    rwx(&mut out[7..10], mode & 7, (mode & 0o1000) != 0, b't', b'T');
+    String::from_utf8(out.to_vec()).unwrap_or_default()
+}
+
 struct CollectedLayer {
     files: Vec<ImageFileInfo>,
     os_release: Option<(String, Vec<u8>)>,
     content_secrets: Vec<(String, u64, String)>,
+    file_hashes: Vec<(String, [u8; 32])>,
+    unstripped_candidates: Vec<LayerUnstrippedEntry>,
+    preloaded_probes: FxHashMap<String, Vec<u8>>,
 }
 
 const MAX_CONTENT_SECRETS_PER_LAYER: usize = 64;
@@ -94,10 +167,34 @@ pub(crate) fn normalize_tar_path(path: &str) -> &str {
     path.trim_start_matches("./").trim_start_matches('/')
 }
 
-fn collect_tar_entries<R: Read>(archive: &mut Archive<R>) -> Result<CollectedLayer> {
+fn hash_reader(reader: &mut dyn Read, prefix: &[u8], buf: &mut [u8]) -> Result<[u8; 32]> {
+    let mut hasher = blake3::Hasher::new();
+    if !prefix.is_empty() {
+        hasher.update(prefix);
+    }
+    loop {
+        let n = reader.read(buf).context(IoSnafu {})?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn collect_tar_entries<R: Read>(
+    archive: &mut Archive<R>,
+    scan_opts: &LayerScanOptions<'_>,
+) -> Result<CollectedLayer> {
     let mut files = vec![];
     let mut os_release: Option<(String, Vec<u8>)> = None;
     let mut content_secrets: Vec<(String, u64, String)> = vec![];
+    let mut file_hashes: Vec<(String, [u8; 32])> = vec![];
+    let mut unstripped_candidates: Vec<LayerUnstrippedEntry> = vec![];
+    let mut preloaded_probes: FxHashMap<String, Vec<u8>> = FxHashMap::default();
+    let mut scratch: Vec<u8> = Vec::new();
+    let mut chunk_buf = [0u8; 64 * 1024];
+
     for entry in archive.entries().context(TarSnafu {})? {
         let mut file = entry.context(TarSnafu {})?;
         let header = file.header();
@@ -105,15 +202,16 @@ fn collect_tar_entries<R: Read>(archive: &mut Archive<R>) -> Result<CollectedLay
         if entry_type.is_dir() {
             continue;
         }
-        let mut link = "".to_string();
-        if let Some(value) = file.link_name().context(TarSnafu {})? {
-            link = value.to_string_lossy().to_string();
-        }
-        let raw_path = file
-            .path()
-            .context(TarSnafu {})?
-            .to_string_lossy()
-            .to_string();
+        let link = if matches!(entry_type, EntryType::Symlink | EntryType::Link) {
+            file.link_name()
+                .context(TarSnafu {})?
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let raw_cow = file.path().context(TarSnafu {})?;
+        let raw_path = raw_cow.to_string_lossy();
         if !is_safe_tar_path(&raw_path) {
             continue;
         }
@@ -121,55 +219,157 @@ fn collect_tar_entries<R: Read>(archive: &mut Archive<R>) -> Result<CollectedLay
         if clean_raw.is_empty() || clean_raw == "." {
             continue;
         }
-        let mut path = clean_raw.to_string();
         let mut is_whiteout = None;
         let mut is_opaque = None;
-        if let Some(filename) = Path::new(&path).file_name() {
-            let name = filename.to_string_lossy();
-            if name == ".wh..wh..opq" {
-                let parent = Path::new(&path)
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                path = normalize_tar_path(parent.trim_end_matches('/')).to_string();
+        let path = match clean_raw.rsplit_once('/') {
+            Some((parent, ".wh..wh..opq")) => {
                 is_whiteout = Some(true);
                 is_opaque = Some(true);
-            } else if let Some(stripped) = name.strip_prefix(".wh.") {
-                let parent = Path::new(&path)
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let parent = normalize_tar_path(parent.trim_end_matches('/'));
-                path = if parent.is_empty() {
-                    stripped.to_string()
-                } else {
-                    format!("{parent}/{stripped}")
-                };
-                is_whiteout = Some(true);
+                normalize_tar_path(parent.trim_end_matches('/')).to_owned()
             }
-        }
+            None if clean_raw == ".wh..wh..opq" => {
+                is_whiteout = Some(true);
+                is_opaque = Some(true);
+                String::new()
+            }
+            Some((parent, name)) if name.starts_with(".wh.") => {
+                is_whiteout = Some(true);
+                let stripped = &name[4..];
+                let clean_parent = normalize_tar_path(parent.trim_end_matches('/'));
+                if clean_parent.is_empty() {
+                    stripped.to_owned()
+                } else {
+                    format!("{clean_parent}/{stripped}")
+                }
+            }
+            None if clean_raw.starts_with(".wh.") => {
+                is_whiteout = Some(true);
+                clean_raw[4..].to_owned()
+            }
+            _ => clean_raw.to_owned(),
+        };
+
         let mode = (header.mode().context(TarSnafu {})? & 0o7777) | file_type_bits(entry_type);
         let uid = header.uid().context(TarSnafu {})?;
         let gid = header.gid().context(TarSnafu {})?;
         let size = file.size();
 
-        // Single-pass capture of base-OS release file & inline text secrets (no extra decompression).
+        // Single-pass capture of base-OS release, text secrets, blake3 hashes, unstripped ELFs, and entrypoint binary.
         if is_whiteout.is_none() && entry_type.is_file() {
-            if let Some(canonical) = is_os_release_entry(&path) {
-                if os_release.is_none() && size > 0 && size <= 32 * 1024 {
-                    let mut buf = Vec::with_capacity(size as usize);
-                    if file.read_to_end(&mut buf).is_ok() {
-                        os_release = Some((canonical.to_string(), buf));
+            let os_canonical = if os_release.is_none() && size > 0 && size <= 32 * 1024 {
+                is_os_release_entry(&path)
+            } else {
+                None
+            };
+            let want_os = os_canonical.is_some();
+            let want_secret = !want_os
+                && content_secrets.len() < MAX_CONTENT_SECRETS_PER_LAYER
+                && should_scan_content(&path, size);
+            let want_strip = link.is_empty()
+                && (MIN_STRIP_CANDIDATE_BYTES..=MAX_STRIP_CANDIDATE_BYTES).contains(&size)
+                && (is_executable_bits(mode) || is_shared_object(&path));
+            let want_hash =
+                scan_opts.compute_hashes && link.is_empty() && size >= MIN_DUP_FILE_SIZE;
+            let want_probe = link.is_empty()
+                && size > 0
+                && size <= MAX_BINARY_BYTES as u64
+                && scan_opts
+                    .entrypoint_hints
+                    .is_some_and(|hints| hints.matches(&path));
+
+            if want_strip {
+                let mut head = [0u8; 64];
+                let head_len = (size as usize).min(head.len());
+                file.read_exact(&mut head[..head_len]).context(IoSnafu {})?;
+                if head[..head_len].starts_with(b"\x7fELF") {
+                    scratch.clear();
+                    let cap = (size as usize).min(4 * 1024 * 1024);
+                    if scratch.capacity() < cap {
+                        scratch.reserve(cap - scratch.len());
+                    }
+                    scratch.extend_from_slice(&head[..head_len]);
+                    if file.read_to_end(&mut scratch).is_ok() {
+                        if let Some((debug_bytes, symbol_bytes)) = strip_savings(&scratch) {
+                            if debug_bytes + symbol_bytes >= MIN_STRIP_SAVINGS {
+                                unstripped_candidates.push(LayerUnstrippedEntry {
+                                    path: path.clone(),
+                                    size: scratch.len() as u64,
+                                    debug_bytes,
+                                    symbol_bytes,
+                                });
+                            }
+                        }
+                        if want_hash {
+                            file_hashes.push((path.clone(), *blake3::hash(&scratch).as_bytes()));
+                        }
+                        if want_probe {
+                            preloaded_probes.insert(path.clone(), scratch.clone());
+                        }
+                        if want_secret {
+                            if let Some(reason) = scan_content_secrets(&path, &scratch) {
+                                content_secrets.push((path.clone(), size, reason.to_string()));
+                            }
+                        }
+                    }
+                    if scratch.capacity() > 4 * 1024 * 1024 {
+                        scratch = Vec::new();
+                    }
+                } else if want_probe || want_secret {
+                    scratch.clear();
+                    let cap = (size as usize).min(4 * 1024 * 1024);
+                    if scratch.capacity() < cap {
+                        scratch.reserve(cap - scratch.len());
+                    }
+                    scratch.extend_from_slice(&head[..head_len]);
+                    if file.read_to_end(&mut scratch).is_ok() {
+                        if want_hash {
+                            file_hashes.push((path.clone(), *blake3::hash(&scratch).as_bytes()));
+                        }
+                        if want_probe {
+                            preloaded_probes.insert(path.clone(), scratch.clone());
+                        }
+                        if want_secret {
+                            if let Some(reason) = scan_content_secrets(&path, &scratch) {
+                                content_secrets.push((path.clone(), size, reason.to_string()));
+                            }
+                        }
+                    }
+                    if scratch.capacity() > 4 * 1024 * 1024 {
+                        scratch = Vec::new();
+                    }
+                } else if want_hash {
+                    if let Ok(hash) = hash_reader(&mut file, &head[..head_len], &mut chunk_buf) {
+                        file_hashes.push((path.clone(), hash));
                     }
                 }
-            } else if content_secrets.len() < MAX_CONTENT_SECRETS_PER_LAYER
-                && should_scan_content(&path, size)
-            {
-                let mut buf = Vec::with_capacity(size.min(64 * 1024) as usize);
-                if file.read_to_end(&mut buf).is_ok() {
-                    if let Some(reason) = scan_content_secrets(&path, &buf) {
-                        content_secrets.push((path.clone(), size, reason.to_string()));
+            } else if want_os || want_secret || want_probe {
+                scratch.clear();
+                let cap = (size as usize).min(4 * 1024 * 1024);
+                if scratch.capacity() < cap {
+                    scratch.reserve(cap - scratch.len());
+                }
+                if file.read_to_end(&mut scratch).is_ok() {
+                    if let Some(canonical) = os_canonical {
+                        os_release = Some((canonical.to_string(), scratch.clone()));
                     }
+                    if want_secret {
+                        if let Some(reason) = scan_content_secrets(&path, &scratch) {
+                            content_secrets.push((path.clone(), size, reason.to_string()));
+                        }
+                    }
+                    if want_hash {
+                        file_hashes.push((path.clone(), *blake3::hash(&scratch).as_bytes()));
+                    }
+                    if want_probe {
+                        preloaded_probes.insert(path.clone(), scratch.clone());
+                    }
+                }
+                if scratch.capacity() > 4 * 1024 * 1024 {
+                    scratch = Vec::new();
+                }
+            } else if want_hash {
+                if let Ok(hash) = hash_reader(&mut file, &[], &mut chunk_buf) {
+                    file_hashes.push((path.clone(), hash));
                 }
             }
         }
@@ -183,7 +383,7 @@ fn collect_tar_entries<R: Read>(archive: &mut Archive<R>) -> Result<CollectedLay
             path,
             link,
             size,
-            mode: unix_mode::to_string(mode),
+            mode: format_unix_mode(mode),
             uid,
             gid,
             is_whiteout,
@@ -194,15 +394,159 @@ fn collect_tar_entries<R: Read>(archive: &mut Archive<R>) -> Result<CollectedLay
         files,
         os_release,
         content_secrets,
+        file_hashes,
+        unstripped_candidates,
+        preloaded_probes,
     })
 }
 
 /// Whether `path` is under directory `dir` (or is `dir` itself).
+#[cfg(test)]
 pub fn path_under_dir(path: &str, dir: &str) -> bool {
-    if dir.is_empty() {
-        return true;
+    dir.is_empty()
+        || path == dir
+        || (path.len() > dir.len() && path.as_bytes()[dir.len()] == b'/' && path.starts_with(dir))
+}
+
+fn tar_checksum_valid(block: &[u8; 512], header: &Header) -> bool {
+    let Ok(expected) = header.cksum() else {
+        return false;
+    };
+    let mut sum = 256u32;
+    for &b in &block[..148] {
+        sum = sum.wrapping_add(u32::from(b));
     }
-    path == dir || path.starts_with(&format!("{dir}/"))
+    for &b in &block[156..] {
+        sum = sum.wrapping_add(u32::from(b));
+    }
+    sum == expected
+}
+
+fn parse_pax_records(data: &[u8], pax_path: &mut Option<String>, pax_size: &mut Option<u64>) {
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some(sp) = data[pos..].iter().position(|&b| b == b' ') else {
+            break;
+        };
+        let Ok(len_str) = from_utf8(&data[pos..pos + sp]) else {
+            break;
+        };
+        let Ok(rec_len) = len_str.parse::<usize>() else {
+            break;
+        };
+        if rec_len == 0 || pos + rec_len > data.len() || sp + 1 >= rec_len {
+            break;
+        }
+        let rec = &data[pos + sp + 1..pos + rec_len];
+        let trimmed = rec.strip_suffix(b"\n").unwrap_or(rec);
+        if let Some(eq) = trimmed.iter().position(|&b| b == b'=') {
+            let key = &trimmed[..eq];
+            let val = &trimmed[eq + 1..];
+            if key == b"path" {
+                *pax_path = Some(String::from_utf8_lossy(val).into_owned());
+            } else if key == b"size" {
+                if let Ok(s) = from_utf8(val) {
+                    if let Ok(sz) = s.parse::<u64>() {
+                        *pax_size = Some(sz);
+                    }
+                }
+            }
+        }
+        pos += rec_len;
+    }
+}
+
+fn try_build_tar_index_seek(tar: &str) -> Option<HashMap<String, (u64, u64)>> {
+    let mut file = File::open(tar).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut entries = HashMap::new();
+    let mut block = [0u8; 512];
+    let mut zero_blocks = 0u8;
+    let mut pax_path: Option<String> = None;
+    let mut pax_size: Option<u64> = None;
+    let mut gnu_long_path: Option<String> = None;
+
+    loop {
+        let mut read_len = 0usize;
+        while read_len < 512 {
+            let n = file.read(&mut block[read_len..]).ok()?;
+            if n == 0 {
+                if read_len == 0 {
+                    return Some(entries);
+                }
+                return None;
+            }
+            read_len += n;
+        }
+        if block == [0u8; 512] {
+            zero_blocks += 1;
+            if zero_blocks >= 2 {
+                break;
+            }
+            continue;
+        }
+        zero_blocks = 0;
+
+        let header = Header::from_byte_slice(&block);
+        if !tar_checksum_valid(&block, header) {
+            return None;
+        }
+        let entry_type = header.entry_type();
+        let raw_size = header.entry_size().ok()?;
+        let size = pax_size.take().unwrap_or(raw_size);
+        let padded = size.div_ceil(512).checked_mul(512)?;
+        let pos = file.stream_position().ok()?;
+        if pos.checked_add(padded)? > file_len {
+            return None;
+        }
+
+        if entry_type == EntryType::XGlobalHeader {
+            return None;
+        }
+        if entry_type == EntryType::XHeader {
+            if size > 64 * 1024 {
+                return None;
+            }
+            let mut buf = vec![0u8; size as usize];
+            file.read_exact(&mut buf).ok()?;
+            parse_pax_records(&buf, &mut pax_path, &mut pax_size);
+            if padded > size {
+                file.seek(SeekFrom::Current((padded - size) as i64)).ok()?;
+            }
+            continue;
+        }
+        if entry_type == EntryType::GNULongName {
+            if size > 64 * 1024 {
+                return None;
+            }
+            let mut buf = vec![0u8; size as usize];
+            file.read_exact(&mut buf).ok()?;
+            while buf.last() == Some(&0) {
+                buf.pop();
+            }
+            gnu_long_path = Some(String::from_utf8_lossy(&buf).into_owned());
+            if padded > size {
+                file.seek(SeekFrom::Current((padded - size) as i64)).ok()?;
+            }
+            continue;
+        }
+        if entry_type == EntryType::GNULongLink {
+            if padded > 0 {
+                file.seek(SeekFrom::Current(padded as i64)).ok()?;
+            }
+            continue;
+        }
+
+        let path = gnu_long_path
+            .take()
+            .or_else(|| pax_path.take())
+            .or_else(|| header.path().ok().map(|p| p.to_string_lossy().into_owned()))?;
+        entries.insert(path, (pos, size));
+        if padded > 0 {
+            file.seek(SeekFrom::Current(padded as i64)).ok()?;
+        }
+    }
+    Some(entries)
 }
 
 /// One-pass index of a local image archive: entry path → (data offset, size).
@@ -218,7 +562,7 @@ fn index_directory(
     dir: &Path,
     entries: &mut HashMap<String, (u64, u64)>,
 ) -> Result<()> {
-    for entry in std::fs::read_dir(dir).context(IoSnafu {})? {
+    for entry in read_dir(dir).context(IoSnafu {})? {
         let entry = entry.context(IoSnafu {})?;
         let path = entry.path();
         let meta = entry.metadata().context(IoSnafu {})?;
@@ -251,8 +595,15 @@ impl TarIndex {
                 entries,
             });
         }
+        if let Some(entries) = try_build_tar_index_seek(tar) {
+            return Ok(TarIndex {
+                tar_path: tar.to_string(),
+                is_dir: false,
+                entries,
+            });
+        }
         let file = File::open(tar).context(TarSnafu {})?;
-        let mut archive = Archive::new(BufReader::new(file));
+        let mut archive = Archive::new(BufReader::with_capacity(IO_BUF_SIZE, file));
         let mut entries = HashMap::new();
         for entry in archive.entries().context(TarSnafu {})? {
             let entry = entry.context(TarSnafu {})?;
@@ -528,17 +879,24 @@ pub struct ImageLayerInfo {
     pub os_release: Option<(String, Vec<u8>)>,
     #[serde(default, skip_serializing)]
     pub content_secrets: Vec<(String, u64, String)>,
+    #[serde(skip)]
+    pub(crate) file_hashes: Vec<(String, [u8; 32])>,
+    #[serde(skip)]
+    pub(crate) unstripped_candidates: Vec<LayerUnstrippedEntry>,
+    #[serde(skip)]
+    pub(crate) preloaded_probes: FxHashMap<String, Vec<u8>>,
 }
 
-pub fn get_files_from_layer<R: Read>(
+pub(crate) fn get_files_from_layer_with_opts<R: Read>(
     reader: R,
     media_type: &str,
     compressed_size: u64,
+    scan_opts: &LayerScanOptions<'_>,
 ) -> Result<ImageLayerInfo> {
     macro_rules! parse_layer {
         ($reader:expr) => {{
             let mut counting = CountingReader::new($reader);
-            let collected = collect_tar_entries(&mut Archive::new(&mut counting))?;
+            let collected = collect_tar_entries(&mut Archive::new(&mut counting), scan_opts)?;
             (collected, counting.count)
         }};
     }
@@ -560,7 +918,24 @@ pub fn get_files_from_layer<R: Read>(
         unpack_size,
         os_release: collected.os_release,
         content_secrets: collected.content_secrets,
+        file_hashes: collected.file_hashes,
+        unstripped_candidates: collected.unstripped_candidates,
+        preloaded_probes: collected.preloaded_probes,
     })
+}
+
+#[cfg(test)]
+pub fn get_files_from_layer<R: Read>(
+    reader: R,
+    media_type: &str,
+    compressed_size: u64,
+) -> Result<ImageLayerInfo> {
+    get_files_from_layer_with_opts(
+        reader,
+        media_type,
+        compressed_size,
+        &LayerScanOptions::default(),
+    )
 }
 
 #[cfg(test)]
@@ -720,7 +1095,9 @@ mod tests {
         let data = builder.into_inner().unwrap();
 
         let mut archive = Archive::new(Cursor::new(data));
-        let files = collect_tar_entries(&mut archive).unwrap().files;
+        let files = collect_tar_entries(&mut archive, &LayerScanOptions::default())
+            .unwrap()
+            .files;
 
         let nested = files.iter().find(|f| f.path == "x/.wh.f/f").unwrap();
         assert_eq!(nested.is_whiteout, Some(true));
@@ -740,7 +1117,9 @@ mod tests {
         let data = builder.into_inner().unwrap();
 
         let mut archive = Archive::new(Cursor::new(data));
-        let files = collect_tar_entries(&mut archive).unwrap().files;
+        let files = collect_tar_entries(&mut archive, &LayerScanOptions::default())
+            .unwrap()
+            .files;
         assert_eq!(files.len(), 3);
 
         let normal = files.iter().find(|f| f.path == "app/config.json").unwrap();
@@ -795,8 +1174,10 @@ mod tests {
 
     #[test]
     fn dot_root_and_root_opaque_whiteout_are_normalized() {
+        use std::fs::write as fs_write;
         use std::io::Cursor;
         use tar::Builder;
+        use tempfile::tempdir;
 
         let mut builder = Builder::new(Vec::new());
         append(&mut builder, ".", &[]);
@@ -806,10 +1187,59 @@ mod tests {
         let data = builder.into_inner().unwrap();
 
         let mut archive = Archive::new(Cursor::new(data));
-        let files = collect_tar_entries(&mut archive).unwrap().files;
+        let files = collect_tar_entries(&mut archive, &LayerScanOptions::default())
+            .unwrap()
+            .files;
         assert!(!files.iter().any(|f| f.path == "."));
         let root_opq = files.iter().find(|f| f.is_opaque == Some(true)).unwrap();
         assert_eq!(root_opq.path, "");
         assert!(files.iter().any(|f| f.path == "etc/conf.d/app.conf"));
+        let _ = (fs_write::<&Path, &[u8]>, tempdir);
+    }
+
+    #[test]
+    fn format_unix_mode_matches_unix_mode_crate() {
+        let file_types = [
+            0o100000, 0o040000, 0o120000, 0o020000, 0o060000, 0o010000, 0o140000,
+        ];
+        let perm_samples = [
+            0o0000, 0o0644, 0o0755, 0o0777, 0o4755, 0o4644, 0o2755, 0o2640, 0o1777, 0o1644, 0o7777,
+        ];
+        for ft in file_types {
+            for perm in perm_samples {
+                let m = ft | perm;
+                assert_eq!(format_unix_mode(m), unix_mode::to_string(m), "mode={m:o}");
+            }
+        }
+    }
+
+    #[test]
+    fn seek_tar_index_matches_archive_on_long_paths_and_large_files() {
+        use std::fs::write as fs_write;
+        use tar::Builder;
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let tar_path = dir.path().join("long.tar");
+        let long_path = format!("{}/file.txt", "deep_segment_0123456789/".repeat(6));
+        let payload = vec![0x55u8; 4096];
+        let mut builder = Builder::new(Vec::new());
+        append(&mut builder, "short.txt", b"hi");
+        let mut h = Header::new_gnu();
+        h.set_size(payload.len() as u64);
+        h.set_mode(0o644);
+        h.set_uid(0);
+        h.set_gid(0);
+        h.set_cksum();
+        builder
+            .append_data(&mut h, &long_path, &payload[..])
+            .unwrap();
+        fs_write(&tar_path, builder.into_inner().unwrap()).unwrap();
+
+        let idx = TarIndex::build(tar_path.to_str().unwrap()).unwrap();
+        assert_eq!(idx.size_of("short.txt"), Some(2));
+        assert_eq!(idx.size_of(&long_path), Some(4096));
+        assert_eq!(idx.read("short.txt").unwrap(), b"hi");
+        assert_eq!(idx.read(&long_path).unwrap(), payload);
     }
 }

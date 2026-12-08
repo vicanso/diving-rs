@@ -146,7 +146,7 @@ async fn analyze(
     if include_tree {
         return Ok(Json(result.report(&summary)).into_response());
     }
-    Ok(Json(result.without_file_trees().report(&summary)).into_response())
+    Ok(Json(result.report_without_trees(&summary)).into_response())
 }
 
 /// The image's layers from its manifest and config alone, in about a second
