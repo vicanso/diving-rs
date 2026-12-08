@@ -17,7 +17,7 @@ use crate::i18n::{t, tf};
 use crate::ui::{
     BadgeTone, ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, is_terminal,
     radius_control, radius_inset, surface_active, theme, treemap_ink, treemap_slot, ui_badge,
-    ui_button, ui_empty_state, ui_file_icon, ui_icon, ui_segmented, ui_spinner,
+    ui_button, ui_empty_state, ui_file_icon, ui_icon, ui_segmented, ui_spinner, ui_toolbar,
     ui_treemap_size_bar,
 };
 
@@ -85,11 +85,9 @@ fn treemap_toolbar(
     let crumb_state = state.clone();
     let total_size = root.0.size.max(1);
 
-    view()
+    ui_toolbar("Treemap navigation and display")
         .w_full()
-        .flex_row()
         .flex_wrap()
-        .items_center()
         .justify_between()
         .gap_3()
         .px_4()

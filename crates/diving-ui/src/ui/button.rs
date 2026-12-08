@@ -739,3 +739,72 @@ pub fn ui_link(
                 .text_color(move || theme().primary),
         )
 }
+
+/// Disclosure trigger button built over `nsh_base::button` with `expanded` semantics.
+pub fn ui_disclosure_button(
+    label: impl IntoReactive<SharedString>,
+    expanded: impl IntoReactive<bool>,
+    size: UiSize,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label = label.into_reactive();
+    let expanded = expanded.into_reactive();
+    let a11y_expanded = expanded.clone();
+    let chevron_expanded = expanded;
+
+    let base = button()
+        .expanded(move || Some(a11y_expanded.get()))
+        .on_press(on_press)
+        .min_h(size.min_height())
+        .px(size.horizontal_padding())
+        .py_1()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap(size.gap())
+        .rounded(move || size.radius())
+        .transition_all()
+        .duration(move || dur(FAST))
+        .ease_bezier(SOFT_SETTLE.0, SOFT_SETTLE.1, SOFT_SETTLE.2, SOFT_SETTLE.3)
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(dynamic(move || {
+            ui_icon(
+                if chevron_expanded.get() {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                },
+                size.icon_size(),
+                move || theme().muted_foreground,
+            )
+            .into_element()
+        }))
+        .child(
+            text(label)
+                .text_size(size.font_size())
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().foreground),
+        );
+    apply_variant_styles(base, ButtonVariant::Ghost, PRESS_BTN_SCALE)
+}
+
+/// Interactive list/tree row built over `nsh_base::button` with native Enter/Space and selection semantics.
+pub fn ui_selectable_row_button(
+    accessibility_label: impl IntoReactive<Option<SharedString>>,
+    selected: impl IntoReactive<bool>,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    let a11y = accessibility_label.into_reactive();
+    let sel = selected.into_reactive();
+    button()
+        .accessibility_label(move || a11y.get())
+        .selected(move || sel.get())
+        .selected_style(|s| s.bg(surface_active))
+        .on_press(on_press)
+        .w_full()
+        .rounded(radius_inset)
+        .hover(|s| s.bg(move || theme().accent))
+        .active(|s| s.bg(secondary_active))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+}

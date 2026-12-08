@@ -35,6 +35,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 zip = { version = "9.8.1", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-nsh-engine = { version = "0.7.2", default-features = false }
-nsh-testing = { version = "0.7.2", default-features = false }
+nsh-engine = { version = "0.8.1", default-features = false }
+nsh-testing = { version = "0.8.1", default-features = false }
 tempfile = { workspace = true }

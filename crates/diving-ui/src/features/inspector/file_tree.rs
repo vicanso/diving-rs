@@ -16,11 +16,12 @@ use crate::domain::{
 use crate::features::sidebar::APP_SIDEBAR_WIDTH;
 use crate::i18n::{UiLang, t, tf};
 use crate::ui::{
-    BadgeTone, ButtonVariant, IconName, SelectItem, UiSize, font_mono_family, is_terminal,
+    Axis, BadgeTone, ButtonVariant, IconName, SelectItem, UiSize, font_mono_family, is_terminal,
     radius_inset, surface_active, text_tertiary, theme, ui_badge, ui_button, ui_check_menu_item,
-    ui_checkbox, ui_context_menu, ui_empty_state, ui_file_icon, ui_icon, ui_icon_button, ui_menu,
-    ui_menu_item, ui_menu_trigger_icon, ui_opcode_pill, ui_search_input_with_escape, ui_select,
-    ui_size_bar, ui_status_badge,
+    ui_checkbox, ui_context_menu, ui_disclosure_button, ui_empty_state, ui_file_icon, ui_icon,
+    ui_icon_button, ui_menu, ui_menu_item, ui_menu_trigger_icon, ui_opcode_pill,
+    ui_search_input_with_escape, ui_select, ui_size_bar, ui_status_badge, ui_toggle,
+    ui_toggle_group, ui_toolbar, ui_toolbar_separator,
 };
 
 fn command_code_max_height(
@@ -257,12 +258,10 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
                                 ),
                         )
                         .child(
-                            view()
-                                .flex_row()
-                                .items_center()
+                            ui_toolbar("Layer command actions")
                                 .gap_1p5()
                                 .when(hidden_count > 0, |r| {
-                                    r.child(ui_button(
+                                    r.child(ui_disclosure_button(
                                         move || {
                                             if command_expanded.get() {
                                                 SharedString::from(t(lang.get(), "cmd.collapse"))
@@ -274,50 +273,40 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
                                                 ))
                                             }
                                         },
-                                        ButtonVariant::Ghost,
+                                        command_expanded,
                                         UiSize::Xs,
-                                        None,
-                                        false,
-                                        false,
                                         move || command_expanded.update(|v| *v = !*v),
                                     ))
+                                    .child(ui_toolbar_separator())
                                 })
-                                .child(dynamic(move || {
-                                    let variant = if raw_mode {
-                                        ButtonVariant::Default
-                                    } else {
-                                        ButtonVariant::Ghost
-                                    };
-                                    let click_state = raw_state.clone();
-                                    ui_button(
-                                        move || SharedString::from(t(lang.get(), "cmd.raw")),
-                                        variant,
-                                        UiSize::Xs,
-                                        None,
-                                        false,
-                                        false,
-                                        move || click_state.toggle_command_raw(),
-                                    )
-                                    .into_element()
-                                }))
-                                .child(dynamic(move || {
-                                    let variant = if command_wrap.get() {
-                                        ButtonVariant::Default
-                                    } else {
-                                        ButtonVariant::Ghost
-                                    };
-                                    let click_state = wrap_state.clone();
-                                    ui_button(
-                                        move || SharedString::from(t(lang.get(), "cmd.wrap")),
-                                        variant,
-                                        UiSize::Xs,
-                                        None,
-                                        false,
-                                        false,
-                                        move || click_state.toggle_command_wrap(),
-                                    )
-                                    .into_element()
-                                }))
+                                .child(
+                                    ui_toggle_group(Some(Axis::Horizontal))
+                                        .child(ui_toggle(
+                                            move || SharedString::from(t(lang.get(), "cmd.raw")),
+                                            command_raw,
+                                            UiSize::Xs,
+                                            None,
+                                            false,
+                                            move |next| {
+                                                if raw_state.command_raw.get_untracked() != next {
+                                                    raw_state.toggle_command_raw();
+                                                }
+                                            },
+                                        ))
+                                        .child(ui_toggle(
+                                            move || SharedString::from(t(lang.get(), "cmd.wrap")),
+                                            command_wrap,
+                                            UiSize::Xs,
+                                            None,
+                                            false,
+                                            move |next| {
+                                                if wrap_state.command_wrap.get_untracked() != next {
+                                                    wrap_state.toggle_command_wrap();
+                                                }
+                                            },
+                                        )),
+                                )
+                                .child(ui_toolbar_separator())
                                 .child(dynamic(move || {
                                     let is_copied = copied.get();
                                     let digest = digest_to_copy.clone();
@@ -428,11 +417,9 @@ fn filter_toolbar(state: AppState) -> impl IntoElement {
     let show_trace_label = computed(move || toolbar_width.get() >= 680.0);
 
     let terminal = is_terminal();
-    view()
+    ui_toolbar("File tree filters")
         .w_full()
         .flex_shrink_0()
-        .flex_row()
-        .items_center()
         .gap(move || {
             if terminal || compact_bar.get() {
                 px(4.0)
@@ -1161,6 +1148,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use diving_core::{Analyzer, FileTreeItem, ImageLayer, Op};
+    use nsh_core::Checked;
     use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
     use nsh_engine::{Clock, EngineConfig, Environment, Idiom, Os, Points, Size};
     use nsh_testing::{Headless, LayoutNode, windowed_root};
@@ -1605,6 +1593,18 @@ mod tests {
         let mut app = Headless::start(config).expect("start command wrap/raw harness");
         app.wait_for_within("wrap=true;raw=false", Duration::from_secs(2))
             .expect("wrap=true and raw=false by default");
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:button[Raw]")
+                .map(|s| s.pressed),
+            Ok(Some(Checked::False))
+        );
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:button[Wrap]")
+                .map(|s| s.pressed),
+            Ok(Some(Checked::True))
+        );
         app.wait_for_within("# ARG URL=https://example.com", Duration::from_secs(2))
             .expect("BuildKit ARG extracted");
         assert!(
@@ -1621,6 +1621,12 @@ mod tests {
         app.press("Raw").expect("toggle Raw mode");
         app.wait_for_within("wrap=true;raw=true", Duration::from_secs(2))
             .expect("command_raw toggled on");
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:button[Raw]")
+                .map(|s| s.pressed),
+            Ok(Some(Checked::True))
+        );
         assert!(
             app.screen()
                 .texts()
@@ -1633,6 +1639,12 @@ mod tests {
         app.press("Wrap").expect("toggle Wrap off");
         app.wait_for_within("wrap=false;raw=true", Duration::from_secs(2))
             .expect("command_wrap toggled off");
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:button[Wrap]")
+                .map(|s| s.pressed),
+            Ok(Some(Checked::False))
+        );
     }
 
     #[test]

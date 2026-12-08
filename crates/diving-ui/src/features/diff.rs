@@ -24,7 +24,8 @@ use crate::ui::{
     diverge_up, font_mono_family, info, radius_control, radius_inset, surface_active, theme,
     ui_badge, ui_banner, ui_button, ui_checkbox, ui_dialog, ui_empty_state, ui_field, ui_input,
     ui_opcode_pill, ui_panel, ui_panel_titled, ui_select, ui_separator, ui_skeleton, ui_spinner,
-    ui_tabs, ui_tooltip,
+    ui_table, ui_table_body, ui_table_cell, ui_table_head, ui_table_header, ui_table_row, ui_tabs,
+    ui_tooltip,
 };
 
 const MINUS_SIGN: char = '−';
@@ -1039,7 +1040,7 @@ fn config_value_cell(
     let tip_value = value.clone();
     let has_tip = value.tooltip_text(lang.get_untracked()).is_some();
 
-    view()
+    ui_table_cell()
         .flex_1()
         .min_w(px(0.0))
         .when(has_tip, |el| {
@@ -1080,60 +1081,61 @@ fn config_runtime_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoEleme
             )
             .into_element()
         } else {
-            view()
-                .flex_col()
+            ui_table("Image config and runtime differences")
                 .gap_1()
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .px_2()
-                        .py_1()
-                        .child(
-                            text(move || t(lang.get(), "diff.col_setting"))
-                                .w(px(180.0))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme().muted_foreground),
-                        )
-                        .child(
-                            text(move || t(lang.get(), "diff.base_label"))
-                                .flex_1()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme().muted_foreground),
-                        )
-                        .child(
-                            text(move || t(lang.get(), "diff.target_label"))
-                                .flex_1()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || theme().muted_foreground),
-                        ),
+                    ui_table_header().child(
+                        ui_table_row()
+                            .gap_3()
+                            .px_2()
+                            .py_1()
+                            .child(
+                                ui_table_head().w(px(180.0)).flex_shrink_0().child(
+                                    text(move || t(lang.get(), "diff.col_setting"))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                            )
+                            .child(
+                                ui_table_head().flex_1().min_w(px(0.0)).child(
+                                    text(move || t(lang.get(), "diff.base_label"))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                            )
+                            .child(
+                                ui_table_head().flex_1().min_w(px(0.0)).child(
+                                    text(move || t(lang.get(), "diff.target_label"))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(move || theme().muted_foreground),
+                                ),
+                            ),
+                    ),
                 )
-                .children(rows.into_iter().map(|row| {
+                .child(ui_table_body().children(rows.into_iter().map(|row| {
                     let setting = row.setting;
-                    view()
-                        .flex_row()
-                        .items_center()
+                    ui_table_row()
                         .gap_3()
                         .px_2()
                         .py_1p5()
                         .border_b_1()
                         .border_color(move || theme().border.opacity(0.45))
                         .child(
-                            text(move || setting.resolve(lang.get()))
-                                .w(px(180.0))
-                                .text_xs()
-                                .font_family(font_mono_family())
-                                .font_weight(FontWeight::MEDIUM)
-                                .number_of_lines(1)
-                                .text_color(move || theme().foreground),
+                            ui_table_cell().w(px(180.0)).flex_shrink_0().child(
+                                text(move || setting.resolve(lang.get()))
+                                    .text_xs()
+                                    .font_family(font_mono_family())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .number_of_lines(1)
+                                    .text_color(move || theme().foreground),
+                            ),
                         )
                         .child(config_value_cell(row.base, lang, false))
                         .child(config_value_cell(row.target, lang, true))
-                }))
+                })))
                 .into_element()
         },
     )
@@ -1292,57 +1294,63 @@ fn dir_changes_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement 
             )
             .into_element()
         } else {
-            view()
-                .flex_col()
+            ui_table("Directory size changes")
                 .gap_2()
-                .children(diff.dirs.iter().map(|dir| {
-                    let delta = dir.delta();
-                    let ratio = ((delta.unsigned_abs() as f64) / (max_abs_delta as f64))
-                        .clamp(0.04, 1.0) as f32;
-                    let dir_label = if dir.path.is_empty() {
-                        "/".to_owned()
-                    } else {
-                        format!("/{}", dir.path)
-                    };
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_3()
-                        .py_1()
-                        .child(
-                            text(dir_label)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_xs()
-                                .font_family(font_mono_family())
-                                .number_of_lines(1)
-                                .text_color(move || theme().foreground),
-                        )
-                        .child(
-                            text(format!(
-                                "{} → {}",
-                                format_bytes(dir.base_size),
-                                format_bytes(dir.target_size)
-                            ))
-                            .w(px(150.0))
-                            .text_xs()
-                            .font_family(font_mono_family())
-                            .tabular_nums()
-                            .text_right()
-                            .text_color(move || theme().muted_foreground),
-                        )
-                        .child(diverging_bar(delta, ratio))
-                        .child(
-                            text(format_signed_bytes(delta))
-                                .w(px(90.0))
-                                .text_xs()
-                                .font_family(font_mono_family())
-                                .font_weight(FontWeight::MEDIUM)
-                                .tabular_nums()
-                                .text_right()
-                                .text_color(move || delta_color(delta)),
-                        )
-                }))
+                .child(
+                    ui_table_body()
+                        .gap_2()
+                        .children(diff.dirs.iter().map(|dir| {
+                            let delta = dir.delta();
+                            let ratio = ((delta.unsigned_abs() as f64) / (max_abs_delta as f64))
+                                .clamp(0.04, 1.0) as f32;
+                            let dir_label = if dir.path.is_empty() {
+                                "/".to_owned()
+                            } else {
+                                format!("/{}", dir.path)
+                            };
+                            ui_table_row()
+                                .gap_3()
+                                .py_1()
+                                .child(
+                                    ui_table_cell().flex_1().min_w(px(0.0)).child(
+                                        text(dir_label)
+                                            .w_full()
+                                            .text_xs()
+                                            .font_family(font_mono_family())
+                                            .number_of_lines(1)
+                                            .text_color(move || theme().foreground),
+                                    ),
+                                )
+                                .child(
+                                    ui_table_cell().w(px(150.0)).flex_shrink_0().child(
+                                        text(format!(
+                                            "{} → {}",
+                                            format_bytes(dir.base_size),
+                                            format_bytes(dir.target_size)
+                                        ))
+                                        .w_full()
+                                        .text_xs()
+                                        .font_family(font_mono_family())
+                                        .tabular_nums()
+                                        .text_right()
+                                        .text_color(move || theme().muted_foreground),
+                                    ),
+                                )
+                                .child(ui_table_cell().child(diverging_bar(delta, ratio)))
+                                .child(
+                                    ui_table_cell().w(px(90.0)).flex_shrink_0().child(
+                                        text(format_signed_bytes(delta))
+                                            .w_full()
+                                            .text_xs()
+                                            .font_family(font_mono_family())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .tabular_nums()
+                                            .text_right()
+                                            .text_color(move || delta_color(delta)),
+                                    ),
+                                )
+                        })),
+                )
                 .into_element()
         },
     )

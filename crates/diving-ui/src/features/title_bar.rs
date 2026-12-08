@@ -2,7 +2,6 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use nsh_core::element::desktop::quit;
-use nsh_core::element::desktop::title_bar;
 use nsh_core::prelude::*;
 
 use crate::domain::{
@@ -16,7 +15,7 @@ use crate::ui::{
     BadgeTone, ButtonVariant, IconName, SegmentOption, SelectItem, TabOption, UiSize, is_terminal,
     radius_control, theme, ui_badge, ui_bare_input_with_ref, ui_borderless_select, ui_button,
     ui_icon_button, ui_image_pill_button, ui_menu, ui_menu_item, ui_menu_separator,
-    ui_menu_trigger_icon_with_dot, ui_segmented, ui_tabs,
+    ui_menu_trigger_icon_with_dot, ui_segmented, ui_tabs, ui_title_bar,
 };
 
 fn appearance_icon(appearance: Appearance) -> IconName {
@@ -292,51 +291,54 @@ pub fn content_header_bar(state: AppState) -> impl IntoElement {
         },
         move || {
             let bar_state = state.clone();
-            view()
-                .h(px(48.0))
-                .w_full()
-                .flex_shrink_0()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .pl(move || {
-                    if sidebar_open.get() {
-                        px(16.0)
-                    } else {
-                        px(title_bar().left.0.max(14.0))
-                    }
-                })
-                .pr(move || px(title_bar().right.0.max(14.0)))
-                .bg(move || theme().background)
-                .border_b_1()
-                .border_color(move || {
-                    if route.get() == AppRoute::Landing {
-                        AdaptiveColor::from(transparent_black())
-                    } else {
-                        theme().border
-                    }
-                })
-                .window_drag(true)
-                .child(dynamic(move || {
-                    let left_state = bar_state.clone();
-                    let left_nav = when(
-                        move || !sidebar_open.get(),
-                        move || collapsed_left_nav(left_state.clone(), lang),
-                    );
+            ui_title_bar(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .pl(move || {
+                        if sidebar_open.get() {
+                            px(16.0)
+                        } else {
+                            px(14.0)
+                        }
+                    })
+                    .pr(px(14.0))
+                    .child(dynamic(move || {
+                        let left_state = bar_state.clone();
+                        let left_nav = when(
+                            move || !sidebar_open.get(),
+                            move || collapsed_left_nav(left_state.clone(), lang),
+                        );
 
-                    match route.get() {
-                        AppRoute::Landing => {
-                            landing_header(bar_state.clone(), left_nav).into_element()
+                        match route.get() {
+                            AppRoute::Landing => {
+                                landing_header(bar_state.clone(), left_nav).into_element()
+                            }
+                            AppRoute::Inspector => {
+                                inspector_header(bar_state.clone(), left_nav).into_element()
+                            }
+                            AppRoute::Diff => {
+                                diff_header(bar_state.clone(), left_nav).into_element()
+                            }
+                            #[cfg(debug_assertions)]
+                            AppRoute::Gallery => view().into_element(),
                         }
-                        AppRoute::Inspector => {
-                            inspector_header(bar_state.clone(), left_nav).into_element()
-                        }
-                        AppRoute::Diff => diff_header(bar_state.clone(), left_nav).into_element(),
-                        #[cfg(debug_assertions)]
-                        AppRoute::Gallery => view().into_element(),
-                    }
-                }))
+                    })),
+            )
+            .bg(move || theme().background)
+            .border_b_1()
+            .border_color(move || {
+                if route.get() == AppRoute::Landing {
+                    AdaptiveColor::from(transparent_black())
+                } else {
+                    theme().border
+                }
+            })
         },
     )
     .into_element()

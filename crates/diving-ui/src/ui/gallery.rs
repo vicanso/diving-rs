@@ -1,18 +1,17 @@
 //! Interactive `UiGallery` root showcasing all `crate::ui::*` primitives and desktop chrome.
 
-use nsh_core::element::desktop::title_bar;
 use nsh_core::prelude::*;
 
 use crate::domain::FileKind;
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, FileOpKind, IconName, LayerOpcodeKind, SegmentOption,
-    SelectItem, TabOption, UiSize, font_mono_family, register_fonts, theme, ui_badge, ui_banner,
-    ui_button, ui_checkbox, ui_code_viewer, ui_context_menu, ui_dialog, ui_diff_viewer,
-    ui_empty_state, ui_field, ui_file_icon, ui_icon, ui_icon_button, ui_input, ui_link, ui_menu,
-    ui_menu_item, ui_menu_separator, ui_menu_trigger_icon, ui_opcode_pill, ui_panel,
-    ui_password_input, ui_popover, ui_progress_bar, ui_resizable_split, ui_search_input,
+    Axis, BadgeTone, BannerTone, ButtonVariant, FileOpKind, IconName, LayerOpcodeKind,
+    SegmentOption, SelectItem, TabOption, UiSize, font_mono_family, register_fonts, theme,
+    ui_badge, ui_banner, ui_button, ui_checkbox, ui_code_viewer, ui_context_menu, ui_dialog,
+    ui_diff_viewer, ui_empty_state, ui_field, ui_file_icon, ui_icon, ui_icon_button, ui_input,
+    ui_link, ui_menu, ui_menu_item, ui_menu_separator, ui_menu_trigger_icon, ui_opcode_pill,
+    ui_panel, ui_password_input, ui_popover, ui_progress_bar, ui_resizable_split, ui_search_input,
     ui_segmented, ui_select, ui_separator, ui_sheet, ui_size_bar, ui_skeleton, ui_status_badge,
-    ui_switch, ui_tabs,
+    ui_switch, ui_tabs, ui_title_bar, ui_toggle, ui_toggle_group,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +90,8 @@ pub fn UiGallery() -> impl IntoElement {
     let filter_mode = signal(FileFilterMode::All);
     let active_tab = signal(GalleryTab::Layers);
     let split_left = signal(px(220.0));
+    let compact_mode = signal(false);
+    let wrap_lines = signal(true);
 
     view()
         .relative()
@@ -124,6 +125,8 @@ pub fn UiGallery() -> impl IntoElement {
                                 follow_symlinks,
                                 selected_arch,
                                 filter_mode,
+                                compact_mode,
+                                wrap_lines,
                             ))
                             .child(data_section(active_tab))
                             .child(code_section(split_left)),
@@ -205,97 +208,98 @@ fn gallery_title_bar(
     dialog_open: Signal<bool>,
     sheet_open: Signal<bool>,
 ) -> impl IntoElement {
-    view()
-        .h(px(48.0))
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .pl(move || px(title_bar().left.0.max(16.0)))
-        .pr(move || px(title_bar().right.0.max(16.0)))
-        .bg(move || theme().card)
-        .border_b_1()
-        .border_color(move || theme().border)
-        .window_drag(true)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2p5()
-                .window_drag(false)
-                .child(ui_icon(IconName::Logo, px(20.0), move || theme().primary))
-                .child(
-                    text("Diving")
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().foreground),
-                )
-                .child(ui_badge("UiGallery", BadgeTone::Neutral)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .window_drag(false)
-                .child(ui_segmented(
-                    vec![
-                        SegmentOption::new(ThemeChoice::System, "System"),
-                        SegmentOption::new(ThemeChoice::Light, "Light"),
-                        SegmentOption::new(ThemeChoice::Dark, "Dark"),
-                    ],
-                    theme_choice,
-                    UiSize::Sm,
-                    "Appearance mode",
-                    move |choice| {
-                        theme_choice.set(choice);
-                        set_color_scheme(choice.appearance());
-                    },
-                ))
-                .child(ui_button(
-                    "Open Dialog…",
-                    ButtonVariant::Outline,
-                    UiSize::Sm,
-                    None,
-                    false,
-                    false,
-                    move || dialog_open.set(true),
-                ))
-                .child(ui_button(
-                    "Open Sheet…",
-                    ButtonVariant::Outline,
-                    UiSize::Sm,
-                    None,
-                    false,
-                    false,
-                    move || sheet_open.set(true),
-                ))
-                .child(
-                    ui_menu(ui_menu_trigger_icon(
-                        IconName::More,
-                        "More actions",
-                        Some("More actions"),
-                        ButtonVariant::Ghost,
+    ui_title_bar(
+        view()
+            .flex_1()
+            .min_w_0()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .pl_4()
+            .pr_4()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2p5()
+                    .window_drag(false)
+                    .child(ui_icon(IconName::Logo, px(20.0), move || theme().primary))
+                    .child(
+                        text("Diving")
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || theme().foreground),
+                    )
+                    .child(ui_badge("UiGallery", BadgeTone::Neutral)),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .window_drag(false)
+                    .child(ui_segmented(
+                        vec![
+                            SegmentOption::new(ThemeChoice::System, "System"),
+                            SegmentOption::new(ThemeChoice::Light, "Light"),
+                            SegmentOption::new(ThemeChoice::Dark, "Dark"),
+                        ],
+                        theme_choice,
                         UiSize::Sm,
-                        false,
+                        "Appearance mode",
+                        move |choice| {
+                            theme_choice.set(choice);
+                            set_color_scheme(choice.appearance());
+                        },
                     ))
-                    .child(ui_menu_item(
+                    .child(ui_button(
                         "Open Dialog…",
-                        Some(IconName::Command),
-                        Some("mod+k"),
+                        ButtonVariant::Outline,
+                        UiSize::Sm,
+                        None,
+                        false,
                         false,
                         move || dialog_open.set(true),
                     ))
-                    .child(ui_menu_separator())
-                    .child(ui_menu_item(
+                    .child(ui_button(
                         "Open Sheet…",
-                        Some(IconName::Eye),
+                        ButtonVariant::Outline,
+                        UiSize::Sm,
                         None,
                         false,
+                        false,
                         move || sheet_open.set(true),
-                    )),
-                ),
-        )
+                    ))
+                    .child(
+                        ui_menu(ui_menu_trigger_icon(
+                            IconName::More,
+                            "More actions",
+                            Some("More actions"),
+                            ButtonVariant::Ghost,
+                            UiSize::Sm,
+                            false,
+                        ))
+                        .child(ui_menu_item(
+                            "Open Dialog…",
+                            Some(IconName::Command),
+                            Some("mod+k"),
+                            false,
+                            move || dialog_open.set(true),
+                        ))
+                        .child(ui_menu_separator())
+                        .child(ui_menu_item(
+                            "Open Sheet…",
+                            Some(IconName::Eye),
+                            None,
+                            false,
+                            move || sheet_open.set(true),
+                        )),
+                    ),
+            ),
+    )
+    .bg(move || theme().card)
+    .border_b_1()
+    .border_color(move || theme().border)
 }
 
 fn buttons_section(clicks: Signal<u32>) -> impl IntoElement {
@@ -535,6 +539,8 @@ fn inputs_section(
     follow_symlinks: Signal<bool>,
     selected_arch: Signal<Option<SharedString>>,
     filter_mode: Signal<FileFilterMode>,
+    compact_mode: Signal<bool>,
+    wrap_lines: Signal<bool>,
 ) -> impl IntoElement {
     let arch_items = vec![
         SelectItem::new("amd64", "linux/amd64"),
@@ -657,7 +663,26 @@ fn inputs_section(
                         UiSize::Md,
                         "File status filter",
                         move |mode| filter_mode.set(mode),
-                    )),
+                    ))
+                    .child(
+                        ui_toggle_group(Some(Axis::Horizontal))
+                            .child(ui_toggle(
+                                "Compact",
+                                compact_mode,
+                                UiSize::Md,
+                                None,
+                                false,
+                                move |next| compact_mode.set(next),
+                            ))
+                            .child(ui_toggle(
+                                "Wrap lines",
+                                wrap_lines,
+                                UiSize::Md,
+                                None,
+                                false,
+                                move |next| wrap_lines.set(next),
+                            )),
+                    ),
             ),
     )
 }

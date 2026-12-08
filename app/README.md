@@ -1,6 +1,6 @@
 # Diving Desktop
 
-Pure-Rust native desktop application built with [NSH](https://nsh.dev) (`0.7.2`) on top of `diving-core` and `diving-app`. Its UI root is `App` (`src/lib.rs`), declared in `nsh.json`.
+Pure-Rust native desktop application built with [NSH](https://nsh.dev) (`0.8.1`) on top of `diving-core` and `diving-app`. Its UI root is `App` (`src/lib.rs`), declared in `nsh.json`.
 
 ## Features
 

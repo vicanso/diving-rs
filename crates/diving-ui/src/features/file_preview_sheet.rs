@@ -15,7 +15,7 @@ use crate::ui::{
     BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, UiSize, file_kind_icon, theme,
     ui_archive_viewer, ui_badge, ui_banner, ui_button, ui_code_viewer, ui_empty_state,
     ui_hex_viewer, ui_image_stage, ui_segmented, ui_separator, ui_sheet, ui_skeleton,
-    ui_structured_viewer, ui_switch,
+    ui_structured_viewer, ui_switch, ui_toolbar,
 };
 
 fn save_as_disabled(state: &AppState) -> bool {
@@ -231,10 +231,8 @@ fn sheet_body(state: AppState) -> impl IntoElement {
             let uid_label = format!("{}:{}", target.uid, target.gid);
             let extra_badges = preview_meta_badges(header_state.preview_content.get().as_ref());
 
-            view()
-                .flex_row()
+            ui_toolbar("File preview display options")
                 .flex_wrap()
-                .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
@@ -269,9 +267,7 @@ fn sheet_body(state: AppState) -> impl IntoElement {
                         ),
                 )
                 .child(
-                    view()
-                        .flex_row()
-                        .items_center()
+                    ui_toolbar("File preview actions")
                         .gap_2()
                         .child(dynamic(move || {
                             let btn_state = copy_state.clone();
@@ -370,10 +366,8 @@ fn sheet_body(state: AppState) -> impl IntoElement {
                 _ => false,
             };
 
-            view()
-                .flex_row()
+            ui_toolbar("File preview display options")
                 .flex_wrap()
-                .items_center()
                 .justify_between()
                 .gap_2()
                 .child(

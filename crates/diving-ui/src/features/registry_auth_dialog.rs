@@ -1,14 +1,13 @@
 //! Private registry per-domain auth, custom headers, and HTTP/TLS configuration modal.
 
-use nsh_core::AccessibilityState;
 use nsh_core::prelude::*;
 
 use crate::domain::{AppState, RegistryDraftRule, RegistryRetryTarget};
 use crate::i18n::t;
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, IconName, UiSize, font_mono_family, radius_inset,
-    surface_active, theme, ui_badge, ui_banner, ui_button, ui_checkbox, ui_dialog, ui_empty_state,
-    ui_field, ui_icon, ui_icon_button, ui_input, ui_password_input, ui_separator,
+    BadgeTone, BannerTone, ButtonVariant, IconName, UiSize, font_mono_family, radius_inset, theme,
+    ui_badge, ui_banner, ui_button, ui_checkbox, ui_dialog, ui_empty_state, ui_field, ui_icon,
+    ui_icon_button, ui_input, ui_password_input, ui_selectable_row_button, ui_separator,
 };
 
 /// Centered configuration modal managing per-domain private registry rules (`~/.diving/registries.yml`).
@@ -169,80 +168,60 @@ fn rule_list_row(
         .clone()
         .unwrap_or_else(|| t(lang.get_untracked(), "registry.unnamed").to_owned());
 
-    view()
-        .w_full()
-        .px_2()
-        .py_1p5()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_1p5()
-        .rounded(radius_inset)
-        .role(AccessibilityRole::Button)
-        .label(label_for_a11y)
-        .accessibility_state(move || AccessibilityState {
-            selected: is_selected,
-            ..AccessibilityState::default()
-        })
-        .focusable(true)
-        .bg(move || {
-            if is_selected {
-                surface_active()
-            } else {
-                AdaptiveColor::from(transparent_black())
-            }
-        })
-        .hover(move |s| {
-            if is_selected {
-                s.bg(surface_active)
-            } else {
-                s.bg(move || theme().accent)
-            }
-        })
-        .on_press(move || press_state.select_registry_draft(idx))
-        .child(
-            view()
+    ui_selectable_row_button(
+        Some(SharedString::from(label_for_a11y)),
+        is_selected,
+        move || press_state.select_registry_draft(idx),
+    )
+    .px_2()
+    .py_1p5()
+    .flex_row()
+    .items_center()
+    .justify_between()
+    .gap_1p5()
+    .child(
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .child(ui_icon(IconName::FileKey, px(13.0), move || {
+                if is_selected {
+                    theme().primary
+                } else {
+                    theme().muted_foreground
+                }
+            }))
+            .child(
+                text({
+                    let value = display_host.clone();
+                    move || {
+                        value
+                            .clone()
+                            .unwrap_or_else(|| t(lang.get(), "registry.unnamed").to_owned())
+                    }
+                })
                 .flex_1()
                 .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .child(ui_icon(IconName::FileKey, px(13.0), move || {
-                    if is_selected {
-                        theme().primary
+                .text_xs()
+                .font_family(font_mono_family())
+                .number_of_lines(1)
+                .text_color(move || {
+                    if display_host.is_some() {
+                        theme().foreground
                     } else {
                         theme().muted_foreground
                     }
-                }))
-                .child(
-                    text({
-                        let value = display_host.clone();
-                        move || {
-                            value
-                                .clone()
-                                .unwrap_or_else(|| t(lang.get(), "registry.unnamed").to_owned())
-                        }
-                    })
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .text_xs()
-                    .font_family(font_mono_family())
-                    .number_of_lines(1)
-                    .text_color(move || {
-                        if display_host.is_some() {
-                            theme().foreground
-                        } else {
-                            theme().muted_foreground
-                        }
-                    }),
-                ),
+                }),
+            ),
+    )
+    .child(when(draft.from_config_yml, move || {
+        ui_badge(
+            move || SharedString::from(t(lang.get(), "registry.badge_config_yml")),
+            BadgeTone::Neutral,
         )
-        .child(when(draft.from_config_yml, move || {
-            ui_badge(
-                move || SharedString::from(t(lang.get(), "registry.badge_config_yml")),
-                BadgeTone::Neutral,
-            )
-        }))
+    }))
 }
 
 fn rule_editor_pane(state: AppState) -> impl IntoElement {

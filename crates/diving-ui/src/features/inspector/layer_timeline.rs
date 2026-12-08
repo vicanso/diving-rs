@@ -11,9 +11,9 @@ use crate::domain::{
 };
 use crate::i18n::t;
 use crate::ui::{
-    ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, is_terminal, radius_inset,
-    surface_active, text_tertiary, theme, ui_button, ui_context_menu, ui_empty_state, ui_menu_item,
-    ui_opcode_pill, ui_segmented, ui_size_bar, ui_tooltip,
+    ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, is_terminal, text_tertiary,
+    theme, ui_button, ui_context_menu, ui_empty_state, ui_menu_item, ui_opcode_pill, ui_segmented,
+    ui_selectable_row_button, ui_size_bar, ui_tooltip,
 };
 
 /// Renders the master `LayerTimeline` sidebar panel.
@@ -174,72 +174,56 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                             let cmd_for_copy = layer.cmd.clone();
                             let digest_for_copy = layer.digest.clone();
 
-                            let key_state = click_state.clone();
-                            let row = view()
-                                .w_full()
-                                .min_h(if terminal { px(16.0) } else { px(30.0) })
-                                .px(if terminal { px(4.0) } else { px(8.0) })
-                                .py(if terminal { px(0.0) } else { px(4.0) })
-                                .flex_row()
-                                .items_center()
-                                .gap(if terminal { px(4.0) } else { px(6.0) })
-                                .rounded(radius_inset)
-                                .overflow_hidden()
-                                .focusable(true)
-                                .focus_visible(|s| {
-                                    s.outline(px(2.0)).outline_color(move || theme().ring)
-                                })
-                                .bg(move || {
-                                    if selected_layer.get() == orig_idx {
-                                        surface_active()
-                                    } else {
-                                        theme().background
-                                    }
-                                })
-                                .hover(|s| s.bg(move || theme().accent))
-                                .on_key_down(move |ev: &KeyEvent| {
-                                    if matches!(ev.key.as_str(), "Enter" | " ") {
-                                        activate_layer(&key_state, orig_idx);
-                                    }
-                                })
-                                .on_press(move || activate_layer(&click_state, orig_idx))
-                                .child(
-                                    text(format!("{:02}", orig_idx + 1))
-                                        .w(px(20.0))
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .font_family(font_mono_family())
-                                        .tabular_nums()
-                                        .text_right()
-                                        .text_color(move || theme().muted_foreground),
-                                )
-                                .child(ui_opcode_pill(opcode))
-                                .child(
-                                    text(size_label)
-                                        .w(px(66.0))
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .font_family(font_mono_family())
-                                        .tabular_nums()
-                                        .number_of_lines(1)
-                                        .text_right()
-                                        .text_color(move || {
-                                            if is_zero {
-                                                text_tertiary()
-                                            } else {
-                                                theme().foreground
-                                            }
-                                        }),
-                                )
-                                .child(ui_size_bar(ratio, px(22.0)))
-                                .child(
-                                    text(summary)
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .text_xs()
-                                        .number_of_lines(1)
-                                        .text_color(move || theme().foreground),
-                                );
+                            let row = ui_selectable_row_button(
+                                None,
+                                move || selected_layer.get() == orig_idx,
+                                move || activate_layer(&click_state, orig_idx),
+                            )
+                            .min_h(if terminal { px(16.0) } else { px(30.0) })
+                            .px(if terminal { px(4.0) } else { px(8.0) })
+                            .py(if terminal { px(0.0) } else { px(4.0) })
+                            .flex_row()
+                            .items_center()
+                            .gap(if terminal { px(4.0) } else { px(6.0) })
+                            .overflow_hidden()
+                            .bg(move || theme().background)
+                            .child(
+                                text(format!("{:02}", orig_idx + 1))
+                                    .w(px(20.0))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_family(font_mono_family())
+                                    .tabular_nums()
+                                    .text_right()
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .child(ui_opcode_pill(opcode))
+                            .child(
+                                text(size_label)
+                                    .w(px(66.0))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_family(font_mono_family())
+                                    .tabular_nums()
+                                    .number_of_lines(1)
+                                    .text_right()
+                                    .text_color(move || {
+                                        if is_zero {
+                                            text_tertiary()
+                                        } else {
+                                            theme().foreground
+                                        }
+                                    }),
+                            )
+                            .child(ui_size_bar(ratio, px(22.0)))
+                            .child(
+                                text(summary)
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_xs()
+                                    .number_of_lines(1)
+                                    .text_color(move || theme().foreground),
+                            );
 
                             let digest_empty = digest_for_copy.is_empty();
                             ui_context_menu(row, |_| {})

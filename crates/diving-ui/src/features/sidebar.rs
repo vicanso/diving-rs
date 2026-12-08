@@ -1,6 +1,5 @@
 //! Persistent collapsible full-height left App Sidebar (OrbStack / Linear workbench shell).
 
-use nsh_core::element::desktop::title_bar;
 use nsh_core::prelude::*;
 
 use crate::domain::{AppRoute, AppState, RecentImageEntry, ServerInfo, UpdatePhase, format_bytes};
@@ -8,8 +7,8 @@ use crate::features::title_bar::more_actions_menu;
 use crate::i18n::{UiLang, app_version_badge, t, tf};
 use crate::ui::{
     ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, radius_inset, text_tertiary,
-    theme, ui_button, ui_context_menu, ui_icon, ui_icon_button, ui_menu_item, ui_progress_bar,
-    ui_recent_item, ui_segmented, ui_sidebar_item, ui_spinner,
+    theme, ui_button, ui_context_menu, ui_destructive_menu_item, ui_icon, ui_icon_button,
+    ui_progress_bar, ui_recent_item, ui_segmented, ui_sidebar_item, ui_spinner, ui_title_bar,
 };
 
 fn appearance_icon(appearance: Appearance) -> IconName {
@@ -44,43 +43,45 @@ fn sidebar_top_drag_bar(state: AppState) -> impl IntoElement {
     let toggle_state = state.clone();
     let new_state = state;
 
-    view()
-        .h(px(48.0))
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .gap_1()
-        .pl(move || px(title_bar().left.0.max(12.0)))
-        .pr_2p5()
-        .window_drag(true)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .window_drag(false)
-                .child(ui_icon_button(
-                    IconName::PanelLeft,
-                    "Toggle sidebar",
-                    Some(move || SharedString::from(t(lang.get(), "sidebar.toggle_tooltip"))),
-                    ButtonVariant::Ghost,
-                    UiSize::Sm,
-                    false,
-                    false,
-                    move || toggle_state.toggle_app_sidebar(),
-                ))
-                .child(ui_icon_button(
-                    IconName::Plus,
-                    "New analysis",
-                    Some(move || SharedString::from(t(lang.get(), "sidebar.new_analysis"))),
-                    ButtonVariant::Ghost,
-                    UiSize::Sm,
-                    false,
-                    false,
-                    move || new_state.navigate_home(),
-                )),
-        )
+    ui_title_bar(
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .pl_2()
+            .pr_2p5()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap_1()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .window_drag(false)
+                    .child(ui_icon_button(
+                        IconName::PanelLeft,
+                        "Toggle sidebar",
+                        Some(move || SharedString::from(t(lang.get(), "sidebar.toggle_tooltip"))),
+                        ButtonVariant::Ghost,
+                        UiSize::Sm,
+                        false,
+                        false,
+                        move || toggle_state.toggle_app_sidebar(),
+                    ))
+                    .child(ui_icon_button(
+                        IconName::Plus,
+                        "New analysis",
+                        Some(move || SharedString::from(t(lang.get(), "sidebar.new_analysis"))),
+                        ButtonVariant::Ghost,
+                        UiSize::Sm,
+                        false,
+                        false,
+                        move || new_state.navigate_home(),
+                    )),
+            ),
+    )
 }
 
 fn section_heading(label: impl IntoReactive<SharedString>) -> impl IntoElement {
@@ -369,7 +370,7 @@ fn sidebar_recent_list(state: AppState) -> impl IntoElement {
                                     ),
                                     |_| {},
                                 )
-                                .child(ui_menu_item(
+                                .child(ui_destructive_menu_item(
                                     move || SharedString::from(t(lang.get(), "recent.remove")),
                                     Some(IconName::Close),
                                     None,

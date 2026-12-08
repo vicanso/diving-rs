@@ -16,8 +16,9 @@ use crate::i18n::{format_user_error, t};
 use crate::ui::{
     BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family,
     radius_inset, surface_active, theme, ui_badge, ui_banner, ui_button, ui_conditional_tooltip,
-    ui_context_menu, ui_dialog, ui_empty_state, ui_icon_button, ui_menu_item, ui_menu_separator,
-    ui_search_input_with_escape, ui_segmented, ui_skeleton, ui_spinner, ui_table_sort_header,
+    ui_context_menu, ui_destructive_menu_item, ui_dialog, ui_empty_state, ui_icon_button,
+    ui_menu_item, ui_menu_separator, ui_search_input_with_escape, ui_segmented, ui_skeleton,
+    ui_spinner, ui_table_sort_header,
 };
 
 fn runtime_label_key(runtime: LocalRuntime) -> &'static str {
@@ -922,7 +923,7 @@ fn picker_body(state: AppState) -> impl IntoElement {
                                                 },
                                             ))
                                             .child(ui_menu_separator())
-                                            .child(ui_menu_item(
+                                            .child(ui_destructive_menu_item(
                                                 move || {
                                                     SharedString::from(t(
                                                         lang.get(),

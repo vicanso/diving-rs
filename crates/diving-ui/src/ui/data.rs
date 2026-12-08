@@ -1,10 +1,15 @@
 //! Flat hairline panels, semantic badges, opcode/op pills, size bars, skeletons, and splits.
 
-use nsh_base::{h_resizable, progress, resizable_panel, theme};
+use nsh_base::{
+    CollapsibleElement, TableBodyElement, TableCellElement, TableElement, TableHeadElement,
+    TableHeaderElement, TableRowElement, TitleBarElement, collapsible, h_resizable, progress,
+    resizable_panel, table, table_body, table_cell, table_head, table_header, table_row, theme,
+    title_bar,
+};
 use nsh_core::prelude::*;
 
 use crate::ui::icons::{IconName, ui_icon};
-use crate::ui::motion::{FAST, dur};
+use crate::ui::motion::{FAST, dur, panel_spring};
 use crate::ui::theme::{
     border_strong, danger, danger_soft, font_mono_family, info, info_soft, op_bg, op_color,
     opcode_bg, opcode_color, radius_inset, radius_lg, size_bar_fill, size_bar_track, success,
@@ -337,4 +342,70 @@ pub fn ui_resizable_split(
                 .child(left_pane),
         )
         .child(resizable_panel().child(right_pane))
+}
+
+/// Native window title bar (`nsh_base::title_bar`) handling platform control insets and drag.
+///
+/// Apply any extra horizontal padding inside `content` rather than directly on the returned
+/// element so `title_bar`'s dynamic left/right insets are never overwritten.
+pub fn ui_title_bar(content: impl IntoElement) -> TitleBarElement {
+    title_bar().h(px(48.0)).w_full().child(
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex_row()
+            .items_center()
+            .child(content),
+    )
+}
+
+/// Spring-animated collapsible region wrapping `nsh_base::collapsible`.
+pub fn ui_collapsible<F, E>(
+    open: impl IntoReactive<bool>,
+    reveal: bool,
+    content: F,
+) -> CollapsibleElement
+where
+    F: Fn() -> E + 'static,
+    E: IntoElement + 'static,
+{
+    let open = open.into_reactive();
+    collapsible()
+        .open(move || open.get())
+        .reveal(reveal)
+        .reveal_spring(Some(panel_spring()))
+        .content(content())
+}
+
+/// Accessible static table container (`nsh_base::table`).
+pub fn ui_table(accessibility_label: impl Into<SharedString>) -> TableElement {
+    table()
+        .accessibility_label(accessibility_label.into())
+        .flex_col()
+}
+
+/// Table header group (`nsh_base::table_header`).
+pub fn ui_table_header() -> TableHeaderElement {
+    table_header().flex_col()
+}
+
+/// Table body group (`nsh_base::table_body`).
+pub fn ui_table_body() -> TableBodyElement {
+    table_body().flex_col()
+}
+
+/// Table row (`nsh_base::table_row`) aligned to vertical center by default.
+pub fn ui_table_row() -> TableRowElement {
+    table_row().items_center()
+}
+
+/// Table column header cell (`nsh_base::table_head`).
+pub fn ui_table_head() -> TableHeadElement {
+    table_head()
+}
+
+/// Table data cell (`nsh_base::table_cell`).
+pub fn ui_table_cell() -> TableCellElement {
+    table_cell()
 }

@@ -341,6 +341,7 @@ pub struct AppState {
     pub dockerfile_raw: Signal<bool>,
     pub status_notice: Signal<Option<String>>,
     pub status_notice_is_update: Signal<bool>,
+    pub status_notice_managed: Signal<bool>,
     notice_seq: Signal<u64>,
     pub update_phase: Signal<UpdatePhase>,
     pub update_skipped: Signal<Option<String>>,
@@ -616,6 +617,7 @@ impl AppState {
             dockerfile_raw: signal(saved_dockerfile_raw),
             status_notice: signal(None),
             status_notice_is_update: signal(false),
+            status_notice_managed: signal(false),
             notice_seq: signal(0),
             update_phase: signal(UpdatePhase::Idle),
             update_skipped: signal(initial_skipped),
@@ -876,21 +878,33 @@ impl AppState {
         self.show_status_notice_with_kind(msg, false);
     }
 
+    pub fn status_notice_seq(&self) -> u64 {
+        self.notice_seq.get()
+    }
+
+    pub fn status_notice_seq_untracked(&self) -> u64 {
+        self.notice_seq.get_untracked()
+    }
+
     fn show_status_notice_with_kind(&self, msg: String, is_update: bool) {
         let seq = self.notice_seq.get_untracked().wrapping_add(1);
         self.notice_seq.set(seq);
         self.status_notice_is_update.set(is_update);
         self.status_notice.set(Some(msg));
-        let timer_state = self.clone();
-        self.schedule_app_timeout(
-            Duration::from_secs(if is_update { 10 } else { 5 }),
-            move || {
-                if timer_state.notice_seq.get_untracked() == seq {
-                    timer_state.status_notice.set(None);
-                    timer_state.status_notice_is_update.set(false);
-                }
-            },
-        );
+        if !self.status_notice_managed.get_untracked() {
+            let timer_state = self.clone();
+            self.schedule_app_timeout(
+                Duration::from_secs(if is_update { 10 } else { 5 }),
+                move || {
+                    if !timer_state.status_notice_managed.get_untracked()
+                        && timer_state.notice_seq.get_untracked() == seq
+                    {
+                        timer_state.status_notice.set(None);
+                        timer_state.status_notice_is_update.set(false);
+                    }
+                },
+            );
+        }
     }
 
     /// Dismisses the active floating status notice immediately.

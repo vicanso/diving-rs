@@ -10,7 +10,8 @@ use crate::domain::{AppState, format_dockerfile};
 use crate::i18n::{UiLang, t};
 use crate::ui::{
     BadgeTone, ButtonVariant, IconName, UiSize, font_mono_family, is_terminal, radius_inset, theme,
-    ui_badge, ui_button, ui_code_viewer, ui_empty_state, ui_switch,
+    ui_badge, ui_button, ui_code_viewer, ui_collapsible, ui_disclosure_button, ui_empty_state,
+    ui_switch, ui_toolbar, ui_toolbar_group,
 };
 
 /// Renders the `Dockerfile` toolbar, image metadata (`ENV` / `LABEL`), and read-only viewer.
@@ -51,141 +52,127 @@ pub fn dockerfile_tab(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl In
         .min_h(px(0.0))
         .flex_col()
         .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px_4()
-                .py_2()
-                .bg(move || theme().background)
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_3()
-                        .when(!user.is_empty(), |r| {
-                            r.child(ui_badge(
-                                move || {
-                                    SharedString::from(format!(
-                                        "{}: {user}",
-                                        t(lang.get(), "kpi.user")
-                                    ))
-                                },
-                                BadgeTone::Neutral,
-                            ))
-                        })
-                        .when(meta_count > 0, |r| {
-                            r.child(dynamic(move || {
-                                let expanded = show_meta.get();
-                                ui_button(
+            ui_collapsible(
+                move || show_meta.get() && meta_count > 0,
+                true,
+                move || metadata_panel(envs.clone(), labels.clone(), lang),
+            )
+            .child(
+                ui_toolbar("Dockerfile actions")
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .bg(move || theme().background)
+                    .border_b_1()
+                    .border_color(move || theme().border)
+                    .child(
+                        ui_toolbar_group("Dockerfile view options")
+                            .flex_wrap()
+                            .gap_3()
+                            .when(!user.is_empty(), |r| {
+                                r.child(ui_badge(
+                                    move || {
+                                        SharedString::from(format!(
+                                            "{}: {user}",
+                                            t(lang.get(), "kpi.user")
+                                        ))
+                                    },
+                                    BadgeTone::Neutral,
+                                ))
+                            })
+                            .when(meta_count > 0, |r| {
+                                r.child(ui_disclosure_button(
                                     move || {
                                         SharedString::from(format!(
                                             "{} ({meta_count})",
                                             t(lang.get(), "dockerfile.metadata")
                                         ))
                                     },
-                                    ButtonVariant::Ghost,
+                                    show_meta,
                                     UiSize::Sm,
-                                    Some(if expanded {
-                                        IconName::ChevronDown
-                                    } else {
-                                        IconName::ChevronRight
-                                    }),
-                                    false,
-                                    false,
                                     move || show_meta.set(!show_meta.get_untracked()),
+                                ))
+                            })
+                            .child(ui_switch(
+                                move || SharedString::from(t(lang.get(), "dockerfile.wrap")),
+                                wrap,
+                                empty_dockerfile,
+                                move |next| wrap_state.set_dockerfile_wrap(next),
+                            ))
+                            .child(ui_switch(
+                                move || SharedString::from(t(lang.get(), "dockerfile.raw")),
+                                raw,
+                                empty_dockerfile,
+                                move |next| raw_state.set_dockerfile_raw(next),
+                            )),
+                    )
+                    .child(
+                        ui_toolbar_group("Dockerfile export actions")
+                            .gap_2()
+                            .child(dynamic(move || {
+                                let is_copied = copied.get();
+                                let raw_payload = raw_for_copy.clone();
+                                let fmt_payload = fmt_for_copy.clone();
+                                ui_button(
+                                    move || {
+                                        SharedString::from(if copied.get() {
+                                            t(lang.get(), "common.copied")
+                                        } else {
+                                            t(lang.get(), "common.copy")
+                                        })
+                                    },
+                                    ButtonVariant::Outline,
+                                    UiSize::Sm,
+                                    Some(if is_copied {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Copy
+                                    }),
+                                    empty_dockerfile,
+                                    false,
+                                    move || {
+                                        let payload = if raw.get_untracked() {
+                                            &raw_payload
+                                        } else {
+                                            &fmt_payload
+                                        };
+                                        if payload.trim().is_empty() {
+                                            return;
+                                        }
+                                        drop(set_clipboard(payload.clone()));
+                                        let next_seq = copy_seq.get_untracked().wrapping_add(1);
+                                        copy_seq.set(next_seq);
+                                        copied.set(true);
+                                        set_timeout(Duration::from_millis(1500), move || {
+                                            if copy_seq.try_get() == Some(next_seq) {
+                                                copied.try_set(false);
+                                            }
+                                        });
+                                    },
                                 )
                                 .into_element()
                             }))
-                        })
-                        .child(ui_switch(
-                            move || SharedString::from(t(lang.get(), "dockerfile.wrap")),
-                            wrap,
-                            empty_dockerfile,
-                            move |next| wrap_state.set_dockerfile_wrap(next),
-                        ))
-                        .child(ui_switch(
-                            move || SharedString::from(t(lang.get(), "dockerfile.raw")),
-                            raw,
-                            empty_dockerfile,
-                            move |next| raw_state.set_dockerfile_raw(next),
-                        )),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(dynamic(move || {
-                            let is_copied = copied.get();
-                            let raw_payload = raw_for_copy.clone();
-                            let fmt_payload = fmt_for_copy.clone();
-                            ui_button(
-                                move || {
-                                    SharedString::from(if copied.get() {
-                                        t(lang.get(), "common.copied")
-                                    } else {
-                                        t(lang.get(), "common.copy")
-                                    })
-                                },
+                            .child(ui_button(
+                                move || SharedString::from(t(lang.get(), "dockerfile.export")),
                                 ButtonVariant::Outline,
                                 UiSize::Sm,
-                                Some(if is_copied {
-                                    IconName::Check
-                                } else {
-                                    IconName::Copy
-                                }),
+                                Some(IconName::Download),
                                 empty_dockerfile,
                                 false,
                                 move || {
                                     let payload = if raw.get_untracked() {
-                                        &raw_payload
+                                        raw_for_export.clone()
                                     } else {
-                                        &fmt_payload
+                                        fmt_for_export.clone()
                                     };
-                                    if payload.trim().is_empty() {
-                                        return;
-                                    }
-                                    drop(set_clipboard(payload.clone()));
-                                    let next_seq = copy_seq.get_untracked().wrapping_add(1);
-                                    copy_seq.set(next_seq);
-                                    copied.set(true);
-                                    set_timeout(Duration::from_millis(1500), move || {
-                                        if copy_seq.try_get() == Some(next_seq) {
-                                            copied.try_set(false);
-                                        }
-                                    });
+                                    export_state.export_dockerfile(payload);
                                 },
-                            )
-                            .into_element()
-                        }))
-                        .child(ui_button(
-                            move || SharedString::from(t(lang.get(), "dockerfile.export")),
-                            ButtonVariant::Outline,
-                            UiSize::Sm,
-                            Some(IconName::Download),
-                            empty_dockerfile,
-                            false,
-                            move || {
-                                let payload = if raw.get_untracked() {
-                                    raw_for_export.clone()
-                                } else {
-                                    fmt_for_export.clone()
-                                };
-                                export_state.export_dockerfile(payload);
-                            },
-                        )),
-                ),
+                            )),
+                    ),
+            ),
         )
-        .child(when(
-            move || show_meta.get() && meta_count > 0,
-            move || metadata_panel(envs.clone(), labels.clone(), lang),
-        ))
         .child(if empty_dockerfile {
             view()
                 .flex_1()
@@ -435,6 +422,51 @@ mod tests {
             .expect("empty dockerfile state shown");
         assert_eq!(app_empty.screen().enabled("Copy"), Ok(false));
         assert_eq!(app_empty.screen().enabled("Export…"), Ok(false));
+    }
+
+    #[test]
+    fn metadata_disclosure_toggles_expanded_a11y_and_collapses() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(1280.0), Points(820.0)),
+            clock: Clock::manual(SystemTime::UNIX_EPOCH),
+            ..EngineConfig::new(windowed_root::<DockerfileHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start metadata disclosure harness");
+        app.wait_for_within("Image Metadata (2)", Duration::from_secs(2))
+            .expect("metadata disclosure rendered");
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:button[Image Metadata (2)]")
+                .map(|s| s.expanded),
+            Ok(Some(false))
+        );
+
+        app.press("Image Metadata (2)").expect("expand metadata");
+        app.wait_for_within("PATH=/usr/bin", Duration::from_secs(2))
+            .expect("metadata panel opened");
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:button[Image Metadata (2)]")
+                .map(|s| s.expanded),
+            Ok(Some(true))
+        );
+
+        app.press("Image Metadata (2)").expect("collapse metadata");
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:button[Image Metadata (2)]")
+                .map(|s| s.expanded),
+            Ok(Some(false))
+        );
+        app.fast_forward(Duration::from_millis(600))
+            .expect("advance reveal closing animation");
+        app.wait_for_gone("PATH=/usr/bin", Duration::from_secs(2))
+            .expect("metadata panel unmounted after reveal close");
     }
 
     #[component]

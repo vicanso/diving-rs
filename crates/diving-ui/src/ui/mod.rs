@@ -17,9 +17,9 @@ pub mod tabs;
 pub mod theme;
 
 pub use button::{
-    ButtonVariant, UiSize, ui_action_card, ui_button, ui_icon_button, ui_image_pill_button,
-    ui_link, ui_menu_trigger_icon, ui_menu_trigger_icon_with_dot, ui_recent_item, ui_sidebar_item,
-    ui_table_sort_header,
+    ButtonVariant, UiSize, ui_action_card, ui_button, ui_disclosure_button, ui_icon_button,
+    ui_image_pill_button, ui_link, ui_menu_trigger_icon, ui_menu_trigger_icon_with_dot,
+    ui_recent_item, ui_selectable_row_button, ui_sidebar_item, ui_table_sort_header,
 };
 pub use code::{
     ui_archive_viewer, ui_code_snippet, ui_code_viewer, ui_diff_viewer, ui_hex_viewer,
@@ -27,11 +27,13 @@ pub use code::{
 };
 pub use controls::{
     SegmentOption, ui_borderless_select, ui_checkbox, ui_segmented, ui_select, ui_switch,
+    ui_toggle, ui_toggle_group, ui_toolbar, ui_toolbar_group, ui_toolbar_separator,
 };
 pub use data::{
-    BadgeTone, FileOpKind, LayerOpcodeKind, ui_badge, ui_empty_state, ui_opcode_pill, ui_panel,
-    ui_panel_titled, ui_progress_bar, ui_resizable_split, ui_separator, ui_size_bar, ui_skeleton,
-    ui_status_badge, ui_treemap_size_bar,
+    BadgeTone, FileOpKind, LayerOpcodeKind, ui_badge, ui_collapsible, ui_empty_state,
+    ui_opcode_pill, ui_panel, ui_panel_titled, ui_progress_bar, ui_resizable_split, ui_separator,
+    ui_size_bar, ui_skeleton, ui_status_badge, ui_table, ui_table_body, ui_table_cell,
+    ui_table_head, ui_table_header, ui_table_row, ui_title_bar, ui_treemap_size_bar,
 };
 #[cfg(debug_assertions)]
 pub use gallery::{UiGallery, ui_gallery};
@@ -42,11 +44,13 @@ pub use input::{
 };
 pub use motion::animate_layout_fast;
 pub use nsh_base::{SelectItem, theme};
+pub use nsh_core::geometry::Axis;
 pub use overlay::{
-    BannerTone, CommandItem, format_shortcut_hint, ui_banner, ui_check_menu_item,
-    ui_command_palette, ui_conditional_tooltip, ui_confirm_destructive, ui_context_menu, ui_dialog,
-    ui_menu, ui_menu_item, ui_menu_separator, ui_popover, ui_popover_controlled, ui_sheet,
-    ui_tooltip,
+    Anchor, BannerTone, CommandItem, SwipeDirection, ToastManager, ToastMotion, ToastOptions,
+    ToastStackState, ToastTransitionStatus, format_shortcut_hint, ui_banner, ui_check_menu_item,
+    ui_command_palette, ui_conditional_tooltip, ui_confirm_destructive, ui_context_menu,
+    ui_destructive_menu_item, ui_dialog, ui_menu, ui_menu_item, ui_menu_separator, ui_popover,
+    ui_popover_controlled, ui_sheet, ui_toast, ui_toast_stack, ui_tooltip,
 };
 pub use tabs::{TabOption, ui_tabs};
 pub use theme::{

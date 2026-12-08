@@ -3,11 +3,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub use nsh_base::{
+    Anchor, SwipeDirection, ToastManager, ToastMotion, ToastOptions, ToastStackState,
+    ToastTransitionStatus,
+};
 use nsh_base::{
     CommandEntry, CommandGroup, CommandItem as BaseCommandItem, ContextMenuElement,
-    ContextMenuEvents, MenuElement, MenuEvent, PopoverEvent, SheetEvent, TooltipElement,
-    alert_dialog, command, context_menu, dialog, menu, menu_item, menu_separator, popover, sheet,
-    theme, tooltip,
+    ContextMenuEvents, MenuElement, MenuEvent, PopoverEvent, SheetEvent, ToastElement,
+    ToastStackElement, TooltipElement, alert_dialog, command, context_menu, dialog, menu,
+    menu_item, menu_separator, popover, sheet, theme, toast, toast_stack, tooltip,
 };
 use nsh_core::element::{IntoProp, StyleRefinement};
 use nsh_core::prelude::*;
@@ -113,7 +117,7 @@ pub fn ui_menu(trigger: impl IntoElement) -> MenuElement {
         .trigger(trigger)
 }
 
-/// Styled right-click context menu using `0.7.0` `ContextMenuEvents`.
+/// Styled right-click context menu using `nsh_base::ContextMenuEvents`.
 pub fn ui_context_menu(
     trigger: impl IntoElement,
     on_open_change: impl Fn(&ContextMenuEvents) + 'static,
@@ -138,21 +142,30 @@ pub fn ui_context_menu(
         .trigger(trigger)
 }
 
-/// Styled item inside `ui_menu` or `ui_context_menu`.
-pub fn ui_menu_item(
+fn styled_menu_item_row(
     label: impl IntoReactive<SharedString>,
     icon: Option<IconName>,
     shortcut: Option<&'static str>,
     disabled: impl IntoReactive<bool>,
+    destructive: bool,
     on_select: impl Fn() + 'static,
 ) -> impl IntoElement {
     let label = label.into_reactive();
     let a11y_label = label.clone();
     let disabled = disabled.into_reactive();
     let shortcut_label = shortcut.map(|s| SharedString::from(format_shortcut_hint(s)));
+    let hover_bg = move || {
+        if destructive {
+            danger_soft()
+        } else {
+            theme().accent
+        }
+    };
+
     menu_item()
         .accessibility_label(move || a11y_label.get())
         .disabled(disabled)
+        .destructive(destructive)
         .on_select(on_select)
         .px_2p5()
         .py_1p5()
@@ -163,9 +176,9 @@ pub fn ui_menu_item(
         .rounded(radius_inset)
         .transition_colors()
         .duration(move || dur(INSTANT))
-        .hover(|s| s.bg(move || theme().accent))
-        .active(|s| s.bg(move || theme().accent))
-        .focus_visible(|s| s.bg(move || theme().accent))
+        .hover(move |s| s.bg(hover_bg))
+        .active(move |s| s.bg(hover_bg))
+        .focus_visible(move |s| s.bg(hover_bg))
         .disabled_style(|s| s.opacity(0.45))
         .child(
             view()
@@ -173,13 +186,21 @@ pub fn ui_menu_item(
                 .items_center()
                 .gap_2()
                 .when_some(icon, |row, name| {
-                    row.child(ui_icon(name, px(14.0), move || theme().muted_foreground))
+                    row.child(ui_icon(name, px(14.0), move || {
+                        if destructive {
+                            danger()
+                        } else {
+                            theme().muted_foreground
+                        }
+                    }))
                 })
-                .child(
-                    text(label)
-                        .text_sm()
-                        .text_color(move || theme().popover_foreground),
-                ),
+                .child(text(label).text_sm().text_color(move || {
+                    if destructive {
+                        danger()
+                    } else {
+                        theme().popover_foreground
+                    }
+                })),
         )
         .when_some(shortcut_label, |row, hint| {
             row.child(
@@ -189,6 +210,28 @@ pub fn ui_menu_item(
                     .text_color(move || theme().muted_foreground),
             )
         })
+}
+
+/// Styled item inside `ui_menu` or `ui_context_menu`.
+pub fn ui_menu_item(
+    label: impl IntoReactive<SharedString>,
+    icon: Option<IconName>,
+    shortcut: Option<&'static str>,
+    disabled: impl IntoReactive<bool>,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    styled_menu_item_row(label, icon, shortcut, disabled, false, on_select)
+}
+
+/// Styled destructive item inside `ui_menu` or `ui_context_menu`.
+pub fn ui_destructive_menu_item(
+    label: impl IntoReactive<SharedString>,
+    icon: Option<IconName>,
+    shortcut: Option<&'static str>,
+    disabled: impl IntoReactive<bool>,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    styled_menu_item_row(label, icon, shortcut, disabled, true, on_select)
 }
 
 /// Styled checkable toggle item inside `ui_menu`.
@@ -201,10 +244,13 @@ pub fn ui_check_menu_item(
     let label = label.into_reactive();
     let a11y_label = label.clone();
     let checked = checked.into_reactive();
-    let checked_press = checked.clone();
+    let checked_prop = checked.clone();
+    let checked_mark = checked.clone();
+    let checked_press = checked;
     let disabled = disabled.into_reactive();
     menu_item()
         .accessibility_label(move || a11y_label.get())
+        .checked(move || Some(checked_prop.get()))
         .disabled(disabled)
         .on_select(move || on_toggle(!untracked(|| checked_press.get())))
         .px_2p5()
@@ -219,17 +265,16 @@ pub fn ui_check_menu_item(
         .active(|s| s.bg(move || theme().accent))
         .focus_visible(|s| s.bg(move || theme().accent))
         .disabled_style(|s| s.opacity(0.45))
-        .child(
-            view()
-                .size(px(14.0))
+        .indicator_style(|s| {
+            s.size(px(14.0))
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .child(when(
-                    move || checked.get(),
-                    move || ui_icon(IconName::Check, px(14.0), move || theme().primary),
-                )),
-        )
+        })
+        .indicator(when(
+            move || checked_mark.get(),
+            move || ui_icon(IconName::Check, px(14.0), move || theme().primary),
+        ))
         .child(
             text(label)
                 .text_sm()
@@ -237,34 +282,9 @@ pub fn ui_check_menu_item(
         )
 }
 
-/// Formats shortcut strings like `"mod+shift+o"` using native platform symbols (`⇧⌘O` / `Ctrl+Shift+O`).
+/// Formats shortcut strings like `"mod+shift+o"` using `nsh_core::prelude::key_label`.
 pub fn format_shortcut_hint(raw: &str) -> String {
-    let mut parts: Vec<&str> = raw.split('+').collect();
-    let key = parts.pop().unwrap_or_default().to_ascii_uppercase();
-    let has_mod = parts.iter().any(|p| p.eq_ignore_ascii_case("mod"));
-    let has_shift = parts.iter().any(|p| p.eq_ignore_ascii_case("shift"));
-
-    if apple_keys() {
-        let mut out = String::new();
-        if has_shift {
-            out.push('⇧');
-        }
-        if has_mod {
-            out.push('⌘');
-        }
-        out.push_str(&key);
-        out
-    } else {
-        let mut out = String::new();
-        if has_mod {
-            out.push_str("Ctrl+");
-        }
-        if has_shift {
-            out.push_str("Shift+");
-        }
-        out.push_str(&key);
-        out
-    }
+    key_label(raw)
 }
 
 /// Hairline separator between menu groups.
@@ -765,4 +785,116 @@ pub async fn ui_confirm_destructive(
         .show()
         .await
         .is_ok_and(|res| res.action.as_deref() == Some("confirm"))
+}
+
+/// Layered toast notification stack wrapping `nsh_base::toast_stack` with Escape-key dismissal.
+pub fn ui_toast_stack(
+    placement: Anchor,
+    state: ToastStackState,
+    motion: ToastMotion,
+    on_cancel: impl Fn() + 'static,
+) -> ToastStackElement {
+    toast_stack()
+        .placement(placement)
+        .state(state)
+        .motion(motion)
+        .close_on_escape(true)
+        .on_cancel(on_cancel)
+}
+
+/// Individual swipe-dismissible toast surface wrapping `nsh_base::toast`.
+pub fn ui_toast(
+    status: impl IntoReactive<ToastTransitionStatus>,
+    accessibility_label: impl IntoReactive<Option<SharedString>>,
+    on_dismiss: impl Fn() + 'static,
+) -> ToastElement {
+    let status = status.into_reactive();
+    let label = accessibility_label.into_reactive();
+    toast()
+        .transition_status(move || status.get())
+        .accessibility_label(move || label.get())
+        .swipe_direction(Some(SwipeDirection::Right))
+        .on_dismiss_request(on_dismiss)
+        .rounded_md()
+        .bg(move || theme().popover)
+        .shadow_md()
+        .flex_col()
+        .transition_all()
+        .duration(move || dur(FAST))
+        .starting_class("opacity-0 translate-y-4")
+        .ending_class("opacity-0 scale-95")
+        .swiping_class("transition-none")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use nsh_core::Checked;
+    use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Size};
+    use nsh_testing::{Headless, windowed_root};
+
+    use super::*;
+    use crate::ui::{app_tokens, ui_button};
+
+    #[component]
+    fn CheckMenuHarness() -> impl IntoElement {
+        assert_eq!(format_shortcut_hint("mod+k"), key_label("mod+k"));
+        let checked = signal(false);
+        view().w_full().h_full().p_4().child(
+            ui_menu(ui_button(
+                "Menu",
+                ButtonVariant::Outline,
+                UiSize::Sm,
+                None,
+                false,
+                false,
+                || {},
+            ))
+            .child(ui_check_menu_item(
+                "Auto wrap",
+                checked,
+                false,
+                move |next| checked.set(next),
+            )),
+        )
+    }
+
+    #[test]
+    fn check_menu_item_exposes_checkbox_role_and_toggles() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(720.0), Points(480.0)),
+            ..EngineConfig::new(windowed_root::<CheckMenuHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start check menu harness");
+        app.wait_for_within("Menu", Duration::from_secs(2))
+            .expect("menu trigger visible");
+        app.press("Menu").expect("open menu");
+        app.wait_for_within("Auto wrap", Duration::from_secs(2))
+            .expect("check menu item opened");
+        assert_eq!(app.screen().count("role:menuitemcheckbox"), Ok(1));
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox")
+                .map(|s| s.checked),
+            Ok(Some(Checked::False))
+        );
+        app.press("Auto wrap").expect("toggle check menu item");
+        app.wait_for_gone("Auto wrap", Duration::from_secs(2))
+            .expect("menu closed after select");
+        app.press("Menu").expect("reopen menu");
+        app.wait_for_within("Auto wrap", Duration::from_secs(2))
+            .expect("check menu item reopened");
+        assert_eq!(
+            app.screen()
+                .accessibility_state("role:menuitemcheckbox")
+                .map(|s| s.checked),
+            Ok(Some(Checked::True))
+        );
+    }
 }

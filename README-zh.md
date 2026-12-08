@@ -58,7 +58,7 @@ https://github.com/user-attachments/assets/fd78f12f-468c-4c63-9b37-f8e23ee5762d
 - **Windows（`x86_64` / `aarch64`）**：`Diving-windows-<arch>.zip` / `Diving-windows-<arch>-setup.exe`
 - **Linux（`x86_64` / `aarch64`）**：`Diving-linux-<arch>.tar.gz`
 
-或从源码本地运行与打包（需安装 [NSH](https://nsh.dev) `0.7.2`）：
+或从源码本地运行与打包（需安装 [NSH](https://nsh.dev) `0.8.1`）：
 
 ```bash
 make dev-app         # 在 macOS 上原生启动 Diving Desktop

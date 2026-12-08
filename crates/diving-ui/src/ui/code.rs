@@ -8,6 +8,9 @@ use nsh_core::prelude::*;
 
 use crate::domain::{ArchivePreviewMeta, StructuredPreviewMeta, format_bytes};
 use crate::ui::button::{ButtonVariant, UiSize, ui_button};
+use crate::ui::data::{
+    ui_table, ui_table_body, ui_table_cell, ui_table_head, ui_table_header, ui_table_row,
+};
 use crate::ui::icons::IconName;
 use crate::ui::theme::{
     ambient_lang_signal, font_mono_family, localized_ui_label, radius_control, radius_inset,
@@ -296,38 +299,39 @@ pub fn ui_structured_viewer(meta: &StructuredPreviewMeta) -> impl IntoElement {
                 .when(!fields.is_empty(), |col| {
                     let row_count = fields.len();
                     col.child(
-                        view()
+                        ui_table("Structured file metadata")
                             .rounded(radius_inset)
                             .border_1()
                             .border_color(move || theme().border)
                             .bg(move || theme().card)
-                            .flex_col()
-                            .children(fields.into_iter().enumerate().map(move |(idx, entry)| {
-                                view()
-                                    .flex_row()
-                                    .items_start()
-                                    .gap_3()
-                                    .px_3()
-                                    .py_1p5()
-                                    .when(idx + 1 < row_count, |row| {
-                                        row.border_b_1().border_color(move || theme().border)
-                                    })
-                                    .child(
-                                        text(entry.label)
-                                            .w(px(150.0))
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(move || theme().muted_foreground),
-                                    )
-                                    .child(
-                                        text(entry.value)
-                                            .flex_1()
-                                            .text_xs()
-                                            .font_family(font_mono_family())
-                                            .text_color(move || theme().foreground),
-                                    )
-                            })),
+                            .child(ui_table_body().children(fields.into_iter().enumerate().map(
+                                move |(idx, entry)| {
+                                    ui_table_row()
+                                        .items_start()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_1p5()
+                                        .when(idx + 1 < row_count, |row| {
+                                            row.border_b_1().border_color(move || theme().border)
+                                        })
+                                        .child(
+                                            ui_table_cell().w(px(150.0)).flex_shrink_0().child(
+                                                text(entry.label)
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(move || theme().muted_foreground),
+                                            ),
+                                        )
+                                        .child(
+                                            ui_table_cell().flex_1().min_w(px(0.0)).child(
+                                                text(entry.value)
+                                                    .text_xs()
+                                                    .font_family(font_mono_family())
+                                                    .text_color(move || theme().foreground),
+                                            ),
+                                        )
+                                },
+                            ))),
                     )
                 })
                 .children(sections.into_iter().filter_map(|sec| {
@@ -375,60 +379,58 @@ pub fn ui_archive_viewer(
 ) -> impl IntoElement {
     let entries = meta.entries.clone();
     let entry_count = entries.len();
-    view()
+    ui_table("Archive entries")
         .flex_1()
         .min_h(px(0.0))
-        .flex_col()
         .rounded(radius_control)
         .border_1()
         .border_color(move || theme().border)
         .bg(move || theme().card)
         .overflow_hidden()
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_1p5()
-                .bg(move || theme().muted)
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(
-                    text(col_mode)
-                        .w(px(92.0))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(
-                    text(col_size)
-                        .w(px(76.0))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(
-                    text(col_path)
-                        .flex_1()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || theme().muted_foreground),
-                ),
+            ui_table_header().child(
+                ui_table_row()
+                    .gap_3()
+                    .px_3()
+                    .py_1p5()
+                    .bg(move || theme().muted)
+                    .border_b_1()
+                    .border_color(move || theme().border)
+                    .child(
+                        ui_table_head().w(px(92.0)).flex_shrink_0().child(
+                            text(col_mode)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                    )
+                    .child(
+                        ui_table_head().w(px(76.0)).flex_shrink_0().child(
+                            text(col_size)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                    )
+                    .child(
+                        ui_table_head().flex_1().min_w(px(0.0)).child(
+                            text(col_path)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                    ),
+            ),
         )
         .child(
             scroll()
                 .flex_1()
                 .min_h(px(0.0))
                 .child(
-                    view()
-                        .flex_col()
-                        .children(entries.into_iter().enumerate().map(move |(idx, entry)| {
+                    ui_table_body().children(entries.into_iter().enumerate().map(
+                        move |(idx, entry)| {
                             let size_text = format_bytes(entry.size);
-                            view()
-                                .flex_row()
+                            ui_table_row()
                                 .items_start()
                                 .gap_3()
                                 .px_3()
@@ -437,29 +439,84 @@ pub fn ui_archive_viewer(
                                     row.border_b_1().border_color(move || theme().border)
                                 })
                                 .child(
-                                    text(entry.mode)
-                                        .w(px(92.0))
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .font_family(font_mono_family())
-                                        .text_color(move || theme().muted_foreground),
+                                    ui_table_cell().w(px(92.0)).flex_shrink_0().child(
+                                        text(entry.mode)
+                                            .text_xs()
+                                            .font_family(font_mono_family())
+                                            .text_color(move || theme().muted_foreground),
+                                    ),
                                 )
                                 .child(
-                                    text(size_text)
-                                        .w(px(76.0))
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .font_family(font_mono_family())
-                                        .text_color(move || theme().muted_foreground),
+                                    ui_table_cell().w(px(76.0)).flex_shrink_0().child(
+                                        text(size_text)
+                                            .text_xs()
+                                            .font_family(font_mono_family())
+                                            .text_color(move || theme().muted_foreground),
+                                    ),
                                 )
                                 .child(
-                                    text(entry.path)
-                                        .flex_1()
-                                        .text_xs()
-                                        .font_family(font_mono_family())
-                                        .text_color(move || theme().foreground),
+                                    ui_table_cell().flex_1().min_w(px(0.0)).child(
+                                        text(entry.path)
+                                            .text_xs()
+                                            .font_family(font_mono_family())
+                                            .text_color(move || theme().foreground),
+                                    ),
                                 )
-                        })),
+                        },
+                    )),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Size};
+    use nsh_testing::{Headless, windowed_root};
+
+    use super::*;
+    use crate::domain::ArchiveEntryPreview;
+    use crate::ui::app_tokens;
+
+    #[component]
+    fn ArchiveTableHarness() -> impl IntoElement {
+        let meta = ArchivePreviewMeta {
+            format: "TAR".to_owned(),
+            total_entries: 1,
+            total_uncompressed_size: 512,
+            truncated_entries: false,
+            entries: vec![ArchiveEntryPreview {
+                path: "etc/hosts".to_owned(),
+                size: 512,
+                compressed_size: None,
+                mode: "-rw-r--r--".to_owned(),
+                is_dir: false,
+            }],
+        };
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .child(ui_archive_viewer(&meta, "Mode", "Size", "Path"))
+    }
+
+    #[test]
+    fn archive_viewer_exposes_table_column_header_and_cell_roles() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(720.0), Points(480.0)),
+            ..EngineConfig::new(windowed_root::<ArchiveTableHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start archive table harness");
+        app.wait_for_within("etc/hosts", Duration::from_secs(2))
+            .expect("archive entry visible");
+        assert_eq!(app.screen().count("role:table"), Ok(1));
+        assert_eq!(app.screen().count("role:columnheader"), Ok(3));
+        assert_eq!(app.screen().count("role:cell"), Ok(3));
+    }
 }

@@ -5,20 +5,26 @@ pub mod features;
 pub mod i18n;
 pub mod ui;
 
+use std::cell::Cell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
 use diving_core::Analyzer;
 #[cfg(not(target_arch = "wasm32"))]
 use diving_model::{DockerAnalyzeResult, Lang};
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
+#[cfg(target_arch = "wasm32")]
+use nsh_core::element::Owner;
 use nsh_core::element::desktop::{on_reopen, window as app_window};
 #[cfg(not(target_arch = "wasm32"))]
-use nsh_core::element::{AnyValue, PropError, PropSpec, Root, TsTypes};
+use nsh_core::element::{AnyValue, Owner, PropError, PropSpec, Root, TsTypes};
 use nsh_core::prelude::*;
+use nsh_core::time::now;
 
 use crate::domain::{AppRoute, AppState, DivingService, UpdatePhase};
 use crate::features::{
@@ -37,8 +43,9 @@ use crate::ui::app_tokens;
 #[cfg(debug_assertions)]
 use crate::ui::ui_gallery;
 use crate::ui::{
-    BannerTone, ButtonVariant, IconName, UiSize, font_mono_family, register_fonts, theme,
-    ui_banner, ui_button, ui_progress_bar,
+    Anchor, BannerTone, ButtonVariant, IconName, ToastManager, ToastMotion, ToastOptions,
+    ToastStackState, ToastTransitionStatus, UiSize, font_mono_family, is_terminal, register_fonts,
+    theme, ui_banner, ui_button, ui_progress_bar, ui_toast, ui_toast_stack,
 };
 
 /// The application's root component.
@@ -144,10 +151,7 @@ fn app_shell(state: AppState) -> impl IntoElement {
                         })),
                 ),
         )
-        .child(when(
-            move || notice_state.status_notice.get().is_some(),
-            move || floating_status_toast(notice_state.clone()),
-        ))
+        .child(floating_status_toast_stack(notice_state))
         .child(file_preview_sheet(state.clone()))
         .child(compare_dialog(state.clone()))
         .child(local_picker_dialog(state.clone()))
@@ -274,99 +278,359 @@ pub fn status_notice_banner(state: AppState) -> impl IntoElement {
     )
 }
 
-fn floating_status_toast(state: AppState) -> impl IntoElement {
+#[derive(Clone, PartialEq)]
+struct NoticeToast {
+    message: String,
+    is_update: bool,
+}
+
+fn sync_toasts(
+    manager: Stored<ToastManager<u64, NoticeToast>>,
+    shown: Signal<Vec<(u64, NoticeToast, ToastTransitionStatus)>>,
+) {
+    let next = manager.with(|m| {
+        m.visible(3)
+            .map(|(id, val, status)| (*id, val.clone(), status))
+            .collect::<Vec<_>>()
+    });
+    let _ = shown.try_set(next);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_toast_ticking(
+    owner: Owner,
+    alive: Rc<Cell<bool>>,
+    ticking: Rc<Cell<bool>>,
+    manager: Stored<ToastManager<u64, NoticeToast>>,
+    shown: Signal<Vec<(u64, NoticeToast, ToastTransitionStatus)>>,
+    stack_state: ToastStackState,
+    state: AppState,
+) {
+    if !alive.get() || !owner.is_live() || ticking.get() || manager.with(|m| m.is_empty()) {
+        return;
+    }
+    ticking.set(true);
+    let inner_owner = owner;
+    owner.run(move || {
+        set_timeout(Duration::from_millis(50), move || {
+            if !alive.get() || !inner_owner.is_live() {
+                ticking.set(false);
+                return;
+            }
+            let paused = !is_terminal() && stack_state.is_expanded();
+            let adv = manager.with(|m| m.advance(now(), paused));
+            if adv.changed {
+                sync_toasts(manager, shown);
+            }
+            if adv
+                .removed
+                .iter()
+                .any(|(id, _)| *id == state.status_notice_seq_untracked())
+            {
+                let _ = state.status_notice.try_set(None);
+                let _ = state.status_notice_is_update.try_set(false);
+            }
+            ticking.set(false);
+            if !manager.with(|m| m.is_empty()) {
+                ensure_toast_ticking(
+                    inner_owner,
+                    alive,
+                    ticking,
+                    manager,
+                    shown,
+                    stack_state,
+                    state,
+                );
+            }
+        });
+    });
+}
+
+fn notice_update_actions(state: AppState) -> impl IntoElement {
     let lang = state.lang;
-    let is_update = state.status_notice_is_update;
     let phase = state.update_phase;
     let install_state = state.clone();
     let skip_state = state.clone();
     let restart_state = state.clone();
-    let retry_state = state.clone();
+    let retry_state = state;
 
-    view()
-        .absolute()
-        .bottom_8()
-        .right_4()
-        .max_w(px(480.0))
-        .shadow_md()
-        .rounded_md()
-        .bg(move || theme().popover)
-        .flex_col()
-        .child(status_notice_banner(state))
-        .child(when(
-            move || is_update.get(),
-            move || match phase.get() {
-                UpdatePhase::Available { .. } => {
-                    let s1 = install_state.clone();
-                    let s2 = skip_state.clone();
-                    view()
-                        .px_3()
-                        .pb_2p5()
-                        .flex_row()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .child(ui_button(
-                            move || SharedString::from(t(lang.get(), "update.action_skip")),
-                            ButtonVariant::Ghost,
-                            UiSize::Xs,
-                            None,
-                            false,
-                            false,
-                            move || s2.skip_available_update(),
-                        ))
-                        .child(ui_button(
-                            move || SharedString::from(t(lang.get(), "update.action_install")),
-                            ButtonVariant::Default,
-                            UiSize::Xs,
-                            Some(IconName::Download),
-                            false,
-                            false,
-                            move || s1.start_update(),
-                        ))
-                        .into_element()
+    dynamic(move || match phase.get() {
+        UpdatePhase::Available { .. } => {
+            let s1 = install_state.clone();
+            let s2 = skip_state.clone();
+            view()
+                .px_3()
+                .pb_2p5()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(ui_button(
+                    move || SharedString::from(t(lang.get(), "update.action_skip")),
+                    ButtonVariant::Ghost,
+                    UiSize::Xs,
+                    None,
+                    false,
+                    false,
+                    move || s2.skip_available_update(),
+                ))
+                .child(ui_button(
+                    move || SharedString::from(t(lang.get(), "update.action_install")),
+                    ButtonVariant::Default,
+                    UiSize::Xs,
+                    Some(IconName::Download),
+                    false,
+                    false,
+                    move || s1.start_update(),
+                ))
+                .into_element()
+        }
+        UpdatePhase::ReadyToRestart { .. } => {
+            let s = restart_state.clone();
+            view()
+                .px_3()
+                .pb_2p5()
+                .flex_row()
+                .justify_end()
+                .child(ui_button(
+                    move || SharedString::from(t(lang.get(), "update.restart_now")),
+                    ButtonVariant::Default,
+                    UiSize::Xs,
+                    Some(IconName::Refresh),
+                    false,
+                    false,
+                    move || s.relaunch_after_update(),
+                ))
+                .into_element()
+        }
+        UpdatePhase::Failed {
+            version: Some(_), ..
+        } => {
+            let s = retry_state.clone();
+            view()
+                .px_3()
+                .pb_2p5()
+                .flex_row()
+                .justify_end()
+                .child(ui_button(
+                    move || SharedString::from(t(lang.get(), "update.retry")),
+                    ButtonVariant::Outline,
+                    UiSize::Xs,
+                    Some(IconName::Refresh),
+                    false,
+                    false,
+                    move || s.start_update(),
+                ))
+                .into_element()
+        }
+        _ => view().into_element(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dismiss_toast_id(
+    id: u64,
+    owner: Owner,
+    alive: &Rc<Cell<bool>>,
+    ticking: &Rc<Cell<bool>>,
+    manager: Stored<ToastManager<u64, NoticeToast>>,
+    shown: Signal<Vec<(u64, NoticeToast, ToastTransitionStatus)>>,
+    stack_state: ToastStackState,
+    state: &AppState,
+) {
+    if manager.with(|m| m.dismiss(&id, now())) {
+        sync_toasts(manager, shown);
+        ensure_toast_ticking(
+            owner,
+            alive.clone(),
+            ticking.clone(),
+            manager,
+            shown,
+            stack_state,
+            state.clone(),
+        );
+    }
+    if id == state.status_notice_seq_untracked() {
+        state.dismiss_status_notice();
+    }
+}
+
+fn floating_status_toast_stack(state: AppState) -> impl IntoElement {
+    let owner = Owner::current();
+    state.status_notice_managed.set(true);
+    let alive = Rc::new(Cell::new(true));
+    let cleanup_alive = alive.clone();
+    let cleanup_state = state.clone();
+    cleanup(move || {
+        cleanup_alive.set(false);
+        let _ = cleanup_state.status_notice_managed.try_set(false);
+    });
+
+    let mut motion = ToastMotion::sonner();
+    if reduce_motion() {
+        motion.duration = Duration::ZERO;
+        motion.exit_duration = Duration::ZERO;
+    }
+
+    let manager = stored(ToastManager::<u64, NoticeToast>::new(motion));
+    let shown = signal(Vec::<(u64, NoticeToast, ToastTransitionStatus)>::new());
+    let stack_state = ToastStackState::new();
+    let last_pushed_seq = stored(0u64);
+    let ticking = Rc::new(Cell::new(false));
+
+    let effect_state = state.clone();
+    let effect_alive = alive.clone();
+    let effect_ticking = ticking.clone();
+    effect(move || {
+        let seq = effect_state.status_notice_seq();
+        let msg = effect_state.status_notice.get();
+        let effect_state = effect_state.clone();
+        let effect_alive = effect_alive.clone();
+        let effect_ticking = effect_ticking.clone();
+        untracked(move || {
+            if let Some(message) = msg {
+                if last_pushed_seq.get() != seq {
+                    last_pushed_seq.replace(seq);
+                    let is_update = effect_state.status_notice_is_update.get_untracked();
+                    let timeout = Duration::from_secs(if is_update { 10 } else { 5 });
+                    manager.with(|m| {
+                        m.push(
+                            seq,
+                            NoticeToast { message, is_update },
+                            ToastOptions::timeout(Some(timeout)),
+                            now(),
+                        )
+                    });
+                    sync_toasts(manager, shown);
+                    ensure_toast_ticking(
+                        owner,
+                        effect_alive,
+                        effect_ticking,
+                        manager,
+                        shown,
+                        stack_state,
+                        effect_state,
+                    );
                 }
-                UpdatePhase::ReadyToRestart { .. } => {
-                    let s = restart_state.clone();
-                    view()
-                        .px_3()
-                        .pb_2p5()
-                        .flex_row()
-                        .justify_end()
-                        .child(ui_button(
-                            move || SharedString::from(t(lang.get(), "update.restart_now")),
-                            ButtonVariant::Default,
-                            UiSize::Xs,
-                            Some(IconName::Refresh),
-                            false,
-                            false,
-                            move || s.relaunch_after_update(),
-                        ))
-                        .into_element()
+            } else {
+                let prev = last_pushed_seq.get();
+                if prev != 0 && manager.with(|m| m.dismiss(&prev, now())) {
+                    sync_toasts(manager, shown);
+                    ensure_toast_ticking(
+                        owner,
+                        effect_alive,
+                        effect_ticking,
+                        manager,
+                        shown,
+                        stack_state,
+                        effect_state,
+                    );
                 }
-                UpdatePhase::Failed {
-                    version: Some(_), ..
-                } => {
-                    let s = retry_state.clone();
-                    view()
-                        .px_3()
-                        .pb_2p5()
-                        .flex_row()
-                        .justify_end()
-                        .child(ui_button(
-                            move || SharedString::from(t(lang.get(), "update.retry")),
-                            ButtonVariant::Outline,
-                            UiSize::Xs,
-                            Some(IconName::Refresh),
-                            false,
-                            false,
-                            move || s.start_update(),
-                        ))
-                        .into_element()
-                }
-                _ => view().into_element(),
-            },
-        ))
+            }
+        });
+    });
+
+    let cancel_state = state.clone();
+    let cancel_alive = alive.clone();
+    let cancel_ticking = ticking.clone();
+    let card_state = state;
+    let card_alive = alive;
+    let card_ticking = ticking;
+
+    let stack = ui_toast_stack(Anchor::BottomRight, stack_state, motion, move || {
+        let newest = manager.with(|m| {
+            m.iter()
+                .rev()
+                .find(|(_, _, st)| *st != ToastTransitionStatus::Ending)
+                .map(|(id, _, _)| *id)
+        });
+        if let Some(id) = newest {
+            dismiss_toast_id(
+                id,
+                owner,
+                &cancel_alive,
+                &cancel_ticking,
+                manager,
+                shown,
+                stack_state,
+                &cancel_state,
+            );
+        }
+    })
+    .child(each(
+        shown,
+        |(id, _, _)| *id,
+        move |item, _| {
+            let lang = card_state.lang;
+            let dismiss_for_btn = card_state.clone();
+            let dismiss_for_swipe = card_state.clone();
+            let btn_alive = card_alive.clone();
+            let btn_ticking = card_ticking.clone();
+            let swipe_alive = card_alive.clone();
+            let swipe_ticking = card_ticking.clone();
+            let actions_state = card_state.clone();
+
+            ui_toast(
+                move || item.get().2,
+                move || Some(SharedString::from(item.get().1.message)),
+                move || {
+                    dismiss_toast_id(
+                        item.get_untracked().0,
+                        owner,
+                        &swipe_alive,
+                        &swipe_ticking,
+                        manager,
+                        shown,
+                        stack_state,
+                        &dismiss_for_swipe,
+                    );
+                },
+            )
+            .child(ui_banner(
+                BannerTone::Info,
+                move || SharedString::from(item.get().1.message),
+                Some(
+                    ui_button(
+                        move || SharedString::from(t(lang.get(), "common.close")),
+                        ButtonVariant::Ghost,
+                        UiSize::Xs,
+                        Some(IconName::Close),
+                        false,
+                        false,
+                        move || {
+                            dismiss_toast_id(
+                                item.get_untracked().0,
+                                owner,
+                                &btn_alive,
+                                &btn_ticking,
+                                manager,
+                                shown,
+                                stack_state,
+                                &dismiss_for_btn,
+                            );
+                        },
+                    )
+                    .into_element(),
+                ),
+            ))
+            .child(when(
+                move || item.get().1.is_update,
+                move || notice_update_actions(actions_state.clone()),
+            ))
+        },
+    ));
+
+    if is_terminal() {
+        stack.into_element()
+    } else {
+        view()
+            .absolute()
+            .bottom_8()
+            .right_4()
+            .pointer_events(PointerEvents::BoxNone)
+            .child(stack.w(move || px((window().width.0 - 32.0).clamp(280.0, 460.0))))
+            .into_element()
+    }
 }
 
 fn config_warning_banner(state: AppState) -> impl IntoElement {
@@ -912,10 +1176,11 @@ mod tests {
         state.show_status_notice("Saved to /tmp/report.md.".to_owned());
 
         let notice_state = state.clone();
-        view().relative().w_full().h_full().child(when(
-            move || notice_state.status_notice.get().is_some(),
-            move || floating_status_toast(notice_state.clone()),
-        ))
+        view()
+            .relative()
+            .w_full()
+            .h_full()
+            .child(floating_status_toast_stack(notice_state))
     }
 
     #[test]
@@ -932,9 +1197,30 @@ mod tests {
         let mut app = Headless::start(config).expect("start state notice harness");
         app.wait_for_within("Saved to /tmp/report.md.", Duration::from_secs(3))
             .expect("global status notice toast rendered");
+        assert_eq!(app.screen().count("Saved to /tmp/report.md."), Ok(1));
         app.press("Close").expect("dismiss floating status notice");
         app.wait_for_gone("Saved to /tmp/report.md.", Duration::from_secs(3))
             .expect("floating status notice dismissed");
+    }
+
+    #[test]
+    fn escape_dismisses_active_status_notice_via_toast_stack() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(960.0), Points(640.0)),
+            ..EngineConfig::new(windowed_root::<StateNoticeHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start escape toast harness");
+        app.wait_for_within("Saved to /tmp/report.md.", Duration::from_secs(3))
+            .expect("status notice toast rendered");
+        app.press_key("escape")
+            .expect("Escape key dismisses active toast");
+        app.wait_for_gone("Saved to /tmp/report.md.", Duration::from_secs(3))
+            .expect("status notice toast dismissed on Escape");
     }
 
     #[test]

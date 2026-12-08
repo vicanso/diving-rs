@@ -1,10 +1,10 @@
-# Diving Desktop 设计系统与交互规范（NSH 0.7.0）
+# Diving Desktop 设计系统与交互规范（NSH 0.8.1）
 
-> 本文档是 `Diving Desktop`（位于仓库 `app/` 子目录）在进入界面与组件开发前确立的规范性设计文档（Design System、信息架构、Motion Inventory 与验收门禁）。所有 `app/src/ui/` 基础样式控件与 `app/src/features/` 业务屏幕必须严格遵守本文档与 Native Shell（NSH `0.7.0`）`nsh-design-guides` 规范。
+> 本文档是 `Diving Desktop`（位于仓库 `app/` 子目录）在进入界面与组件开发前确立的规范性设计文档（Design System、信息架构、Motion Inventory 与验收门禁）。所有 `app/src/ui/` 基础样式控件与 `app/src/features/` 业务屏幕必须严格遵守本文档与 Native Shell（NSH `0.8.1`）`nsh-design-guides` 规范。
 
 ---
 
-## 1. 文档定位、目标平台与 NSH 0.7.0 工程前提
+## 1. 文档定位、目标平台与 NSH 0.8.1 工程前提
 
 ### 1.1 产品定位与架构前提
 
@@ -22,9 +22,9 @@
 | 窗口最小尺寸 | `960 × 640 pt` | 在最小尺寸下仍须保持主任务完整可用，禁止横向溢出与文字截断死锁 |
 | 响应式断点 | `1100 pt` | `>= 1100 pt` 为标准工作台模式；`960–1099 pt` 进入紧凑工作台模式 |
 
-### 1.3 NSH 0.7.0 强制约束清单
+### 1.3 NSH 0.8.1 强制约束清单
 
-在 `0.7.0` 版本的工具链与运行机制下，设计阶段必须纳入以下硬性工程约束：
+在 `0.8.1` 版本的工具链与运行机制下，设计阶段必须纳入以下硬性工程约束：
 
 1. **桌面自绘融合标题栏（#2348）**：隐藏操作系统默认标题栏（`TitleBarStyle::Hidden`），应用首行直接作为融合标题栏；通过 `title_bar()` 动态读取标题栏高度与原生窗口按钮占位（macOS 左侧红绿灯、Windows/Linux 右侧窗口按钮），禁止写死左侧 padding。
 2. **Capabilities 显式授权（0.6.0 #1499）**：`app/nsh.json` 若声明 `capabilities`，必须显式包含 `application: true`（主窗口、应用菜单、全局快捷键、退出与重启控制）与 `homeDir: true`（读取 `~/.diving/` 配置与缓存目录），并按需声明 `picker: true`（本地文件选择 `pick_paths` / `pick_save_path`）、`clipboard: true` 与 `openUrl`。
@@ -187,11 +187,11 @@
 
 ---
 
-## 4. 桌面应用壳层与自绘标题栏（NSH 0.7.0 工作台）
+## 4. 桌面应用壳层与自绘标题栏（NSH 0.8.1 工作台）
 
 ### 4.1 全高可折叠侧边栏 + 一体化 48pt 内容顶栏
 
-依据 NSH `0.7.0` 设计规范（#2348）与 macOS 原生多栏工具范式（对标 OrbStack / Linear），桌面窗口启用 `TitleBarStyle::Hidden`，由全高可折叠 `App Sidebar`（`208pt`）与右侧 `Content Header Bar`（`48pt`）共同构成原生顶通窗口：
+依据 NSH `0.8.1` 设计规范（#2348）与 macOS 原生多栏工具范式（对标 OrbStack / Linear），桌面窗口启用 `TitleBarStyle::Hidden`，由全高可折叠 `App Sidebar`（`208pt`）与右侧 `Content Header Bar`（`48pt`）共同构成原生顶通窗口：
 
 ```text
 +-----------------------+---------------------------------------------------------------------+
@@ -540,7 +540,7 @@
 
 ### 10.2 执行级 Finishing Checklist（逐项核查，未核即未过）
 
-#### 桌面自绘标题栏（NSH 0.7.0 工作台规范）
+#### 桌面自绘标题栏（NSH 0.8.1 工作台规范）
 - [ ] 系统标题栏已隐藏（`TitleBarStyle::Hidden`），应用上方无系统灰/白原生标题横条。
 - [ ] 原生窗口按钮安全空间（macOS 红绿灯 `left`、Win/Linux 窗口控制按钮 `right`）直接读取自 `title_bar()`，窗口首行直接承载品牌/搜索/操作而非空条。
 - [ ] 标题栏空白背景支持拖拽窗口与双击缩放，交互按钮/输入框标记 `.window_drag(false)` 不抢拖拽事件。

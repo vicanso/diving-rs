@@ -2,16 +2,22 @@
 
 use std::rc::Rc;
 
-use nsh_base::{SelectEntry, SelectItem, checkbox, select, switch, tab, tabs, theme};
+use nsh_base::{
+    SelectEntry, SelectItem, ToggleGroupElement, ToolbarElement, ToolbarGroupElement, checkbox,
+    select, switch, tab, tabs, theme, toggle, toggle_group, toolbar, toolbar_group,
+    toolbar_separator,
+};
 use nsh_core::element::IntoProp;
+use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
 
 use crate::ui::button::UiSize;
 use crate::ui::icons::{IconName, ui_icon};
-use crate::ui::motion::{FAST, INSTANT, dur};
+use crate::ui::motion::{FAST, INSTANT, PRESS_BTN_SCALE, SOFT_SETTLE, dur, press_scale};
 use crate::ui::overlay::popup_surface;
 use crate::ui::theme::{
-    border_strong, radius_control, radius_inset, surface_elevated, switch_thumb, switch_track,
+    border_strong, is_terminal, radius_control, radius_inset, secondary_hover, surface_elevated,
+    switch_thumb, switch_track,
 };
 
 /// Option descriptor for segmented controls.
@@ -332,4 +338,93 @@ pub fn ui_segmented<T: Clone + PartialEq + 'static>(
                         }),
                 )
         }))
+}
+
+/// Two-state toggle button built over `nsh_base::toggle` with `aria-pressed` semantics.
+pub fn ui_toggle(
+    label: impl IntoReactive<SharedString>,
+    pressed: impl IntoReactive<bool>,
+    size: UiSize,
+    icon: Option<IconName>,
+    disabled: impl IntoReactive<bool>,
+    on_change: impl Fn(bool) + 'static,
+) -> impl IntoElement {
+    let label = label.into_reactive();
+    let pressed = pressed.into_reactive();
+    let disabled = disabled.into_reactive();
+    let icon_pressed = pressed.clone();
+    let text_pressed = pressed.clone();
+
+    toggle()
+        .pressed(move || pressed.get())
+        .disabled(move || disabled.get())
+        .on_change(move |next: &bool| on_change(*next))
+        .min_h(size.min_height())
+        .px(size.horizontal_padding())
+        .py_1()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap(size.gap())
+        .rounded(move || size.radius())
+        .transition_all()
+        .duration(move || dur(FAST))
+        .ease_bezier(SOFT_SETTLE.0, SOFT_SETTLE.1, SOFT_SETTLE.2, SOFT_SETTLE.3)
+        .pressed_style(|s| s.bg(move || theme().secondary))
+        .hover(|s| s.bg(move || theme().accent))
+        .active(|s| press_scale(s.bg(secondary_hover), PRESS_BTN_SCALE))
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.5))
+        .when_some(icon, |el, icon_name| {
+            let p = icon_pressed.clone();
+            el.child(ui_icon(icon_name, size.icon_size(), move || {
+                if p.get() {
+                    theme().secondary_foreground
+                } else {
+                    theme().muted_foreground
+                }
+            }))
+        })
+        .child(
+            text(label)
+                .text_size(size.font_size())
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if text_pressed.get() {
+                        theme().secondary_foreground
+                    } else {
+                        theme().foreground
+                    }
+                }),
+        )
+}
+
+/// Logical roving-focus toggle group built over `nsh_base::toggle_group`.
+pub fn ui_toggle_group(axis: Option<Axis>) -> ToggleGroupElement {
+    toggle_group().axis(axis).flex_row().items_center().gap_1()
+}
+
+/// Accessible horizontal toolbar container with roving arrow-key navigation (`nsh_base::toolbar`).
+pub fn ui_toolbar(accessibility_label: impl Into<SharedString>) -> ToolbarElement {
+    toolbar()
+        .axis(Axis::Horizontal)
+        .accessibility_label(accessibility_label.into())
+        .flex_row()
+        .items_center()
+}
+
+/// Grouped set of related controls within a `ui_toolbar` (`nsh_base::toolbar_group`).
+pub fn ui_toolbar_group(accessibility_label: impl Into<SharedString>) -> ToolbarGroupElement {
+    toolbar_group()
+        .accessibility_label(accessibility_label.into())
+        .flex_row()
+        .items_center()
+}
+
+/// Hairline vertical divider between logical runs in a `ui_toolbar` (`nsh_base::toolbar_separator`).
+pub fn ui_toolbar_separator() -> impl IntoElement {
+    toolbar_separator().when(!is_terminal(), |s| {
+        s.w(px(1.0)).h(px(18.0)).mx_0p5().bg(move || theme().border)
+    })
 }

@@ -58,7 +58,7 @@ Download prebuilt packages from [GitHub Releases](https://github.com/vicanso/div
 - **Windows (`x86_64` / `aarch64`)**: `Diving-windows-<arch>.zip` / `Diving-windows-<arch>-setup.exe`
 - **Linux (`x86_64` / `aarch64`)**: `Diving-linux-<arch>.tar.gz`
 
-Or run/package from source (requires [NSH](https://nsh.dev) `0.7.2`):
+Or run/package from source (requires [NSH](https://nsh.dev) `0.8.1`):
 
 ```bash
 make dev-app         # run Diving Desktop locally on macOS
