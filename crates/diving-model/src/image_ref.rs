@@ -324,7 +324,7 @@ fn strip_port_from_host(host: &str) -> &str {
     }
 }
 
-/// Returns `true` if `pattern` (exact host[:port] or `*.domain[:port]`) matches `target_host`.
+/// Returns `true` if `pattern` (exact `host[:port]` or `*.domain[:port]`) matches `target_host`.
 pub fn registry_host_matches(pattern: &str, target_host: &str) -> bool {
     match_host_specificity(pattern, target_host).is_some()
 }

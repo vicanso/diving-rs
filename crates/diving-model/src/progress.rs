@@ -3,7 +3,7 @@ use std::sync::Arc;
 /// Progress events emitted during an image analysis.
 ///
 /// Library callers stay silent on stdout/stderr; CLI or custom hosts can attach a
-/// [`ProgressCallback`] via [`crate::AnalyzeOptions::on_progress`] to display or
+/// [`ProgressCallback`] via `AnalyzeOptions::on_progress` to display or
 /// forward progress updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProgressEvent {

@@ -32,9 +32,12 @@ reqwest = { workspace = true }
 ring = { workspace = true }
 tar = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
 zip = { version = "9.8.1", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 nsh-engine = { version = "0.9.0", default-features = false }
 nsh-testing = { version = "0.9.0", default-features = false }
 tempfile = { workspace = true }
+zip = { version = "9.8.1", default-features = false, features = ["deflate"] }

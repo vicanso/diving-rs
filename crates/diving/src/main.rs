@@ -62,18 +62,20 @@ fn main() {
         .worker_threads(worker_threads)
         .build()
         .unwrap_or_else(|e| panic!("failed to build tokio runtime: {e}"));
-    let launch = runtime.block_on(cli::run(args, loaded, analyzer));
-    drop(runtime);
-
     #[cfg(feature = "tui")]
-    if let Some(launch) = launch {
-        if let Err(err) = ui::run_app(launch) {
-            error!(err = err.to_string(), "run tui fail");
-            process::exit(EXIT_ERROR);
+    {
+        let launch = runtime.block_on(cli::run(args, loaded, analyzer));
+        drop(runtime);
+        if let Some(launch) = launch {
+            if let Err(err) = ui::run_app(launch) {
+                error!(err = err.to_string(), "run tui fail");
+                process::exit(EXIT_ERROR);
+            }
         }
     }
     #[cfg(not(feature = "tui"))]
     {
-        let () = launch;
+        runtime.block_on(cli::run(args, loaded, analyzer));
+        drop(runtime);
     }
 }
