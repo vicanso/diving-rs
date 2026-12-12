@@ -1,4 +1,4 @@
-//! Tab 1 (`File Tree`): collapsible `CommandInspector`, filter toolbar, and `virtual_list` tree.
+//! Tab 1 (`File Tree`): collapsible `CommandInspector`, filter toolbar, and `list` tree.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,11 +17,11 @@ use crate::features::sidebar::APP_SIDEBAR_WIDTH;
 use crate::i18n::{UiLang, t, tf};
 use crate::ui::{
     Axis, BadgeTone, ButtonVariant, IconName, SelectItem, UiSize, font_mono_family, is_terminal,
-    radius_inset, surface_active, text_tertiary, theme, ui_badge, ui_button, ui_check_menu_item,
-    ui_checkbox, ui_context_menu, ui_disclosure_button, ui_empty_state, ui_file_icon, ui_icon,
-    ui_icon_button, ui_menu, ui_menu_item, ui_menu_trigger_icon, ui_opcode_pill,
-    ui_search_input_with_escape, ui_select, ui_size_bar, ui_status_badge, ui_toggle,
-    ui_toggle_group, ui_toolbar, ui_toolbar_separator,
+    radius_inset, surface_active, surface_subtle, text_tertiary, theme, typo_micro_label,
+    typo_mono_data, ui_badge, ui_button, ui_check_menu_item, ui_checkbox, ui_context_menu,
+    ui_disclosure_button, ui_empty_state, ui_file_icon, ui_icon, ui_icon_button, ui_menu,
+    ui_menu_item, ui_menu_trigger_icon, ui_opcode_pill, ui_search_input_with_escape, ui_select,
+    ui_size_bar, ui_status_badge, ui_toggle, ui_toggle_group, ui_toolbar, ui_toolbar_separator,
 };
 
 fn command_code_max_height(
@@ -331,7 +331,7 @@ fn command_inspector(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl Int
                                             if digest.is_empty() {
                                                 return;
                                             }
-                                            drop(set_clipboard(digest.clone()));
+                                            drop(set_clipboard_text(digest.clone()));
                                             let next_seq = copy_seq.get_untracked().wrapping_add(1);
                                             copy_seq.set(next_seq);
                                             copied.set(true);
@@ -438,8 +438,6 @@ fn filter_toolbar(state: AppState) -> impl IntoElement {
         })
         .py(if terminal { px(0.0) } else { px(6.0) })
         .bg(move || theme().background)
-        .border_b_1()
-        .border_color(move || theme().border)
         .on_layout(move |bounds: &Bounds<Points>| {
             let next = bounds.size.width.0;
             if (next - toolbar_width.get_untracked()).abs() > 2.0 {
@@ -587,14 +585,18 @@ fn column_header(state: AppState) -> impl IntoElement {
         .items_center()
         .gap(if terminal { px(4.0) } else { px(8.0) })
         .px(if terminal { px(4.0) } else { px(16.0) })
-        .bg(move || theme().background)
+        .bg(move || {
+            if terminal {
+                theme().background
+            } else {
+                surface_subtle()
+            }
+        })
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            text(move || t(lang.get(), "tree.col_status"))
+            typo_micro_label(text(move || t(lang.get(), "tree.col_status")))
                 .w(px(34.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
                 .text_center()
                 .text_color(move || theme().muted_foreground),
         )
@@ -604,35 +606,27 @@ fn column_header(state: AppState) -> impl IntoElement {
                 .items_center()
                 .gap_2()
                 .child(
-                    text(move || t(lang.get(), "tree.col_mode"))
+                    typo_micro_label(text(move || t(lang.get(), "tree.col_mode")))
                         .w(px(76.0))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(
-                    text(move || t(lang.get(), "tree.col_uid"))
+                    typo_micro_label(text(move || t(lang.get(), "tree.col_uid")))
                         .w(px(58.0))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme().muted_foreground),
                 )
         }))
         .child(
-            text(move || t(lang.get(), "tree.col_size"))
+            typo_micro_label(text(move || t(lang.get(), "tree.col_size")))
                 .w(px(70.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
                 .text_right()
                 .text_color(move || theme().muted_foreground),
         )
         .child(view().w(px(50.0)))
         .child(
-            text(move || t(lang.get(), "tree.col_path"))
+            typo_micro_label(text(move || t(lang.get(), "tree.col_path")))
                 .flex_1()
                 .min_w(px(0.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().muted_foreground),
         )
 }
@@ -759,7 +753,8 @@ fn virtual_tree(
             && !active_state.provenance_open.get()
             && !active_state.compare_dialog_open.get()
             && !active_state.local_picker_open.get()
-            && !active_state.preview_sheet_open.get()
+            && !(active_state.preview_sheet_open.get()
+                && (is_terminal() || window().width < px(768.0)))
             && active_state.route.get() == AppRoute::Inspector
             && active_state.active_tab.get() == InspectorTab::FileTree
     });
@@ -825,7 +820,7 @@ fn virtual_tree(
     });
 
     let terminal = is_terminal();
-    virtual_list(
+    list(
         move || rows.with(Vec::len),
         move |at| {
             let focus_state = state.clone();
@@ -909,47 +904,40 @@ fn virtual_tree(
                         .gap_2()
                         .flex_shrink_0()
                         .child(
-                            text(move || {
+                            typo_mono_data(text(move || {
                                 rows.with(|r| {
                                     r.get(at.index())
                                         .map(|row| row.mode.clone())
                                         .unwrap_or_default()
                                 })
-                            })
+                            }))
                             .w(px(76.0))
-                            .text_xs()
-                            .font_family(font_mono_family())
                             .number_of_lines(1)
                             .text_color(move || theme().muted_foreground),
                         )
                         .child(
-                            text(move || {
+                            typo_mono_data(text(move || {
                                 rows.with(|r| {
                                     r.get(at.index())
                                         .map(|row| format!("{}:{}", row.uid, row.gid))
                                         .unwrap_or_default()
                                 })
-                            })
+                            }))
                             .w(px(58.0))
-                            .text_xs()
-                            .font_family(font_mono_family())
                             .number_of_lines(1)
                             .text_color(move || theme().muted_foreground),
                         )
                 }))
                 .child(
-                    text(move || {
+                    typo_mono_data(text(move || {
                         rows.with(|r| {
                             r.get(at.index())
                                 .map(|row| format_bytes(row.size))
                                 .unwrap_or_default()
                         })
-                    })
+                    }))
                     .w(px(70.0))
                     .flex_shrink_0()
-                    .text_xs()
-                    .font_family(font_mono_family())
-                    .tabular_nums()
                     .text_right()
                     .text_color(move || theme().foreground),
                 )
@@ -1072,7 +1060,7 @@ fn virtual_tree(
                     false,
                     move || {
                         if let Some(row) = rows.with(|r| r.get(at.index()).cloned()) {
-                            drop(set_clipboard(row.key));
+                            drop(set_clipboard_text(row.key));
                         }
                     },
                 ))

@@ -4,14 +4,14 @@ This file provides guidance to coding agents when working with code in this repo
 
 ## Project Overview
 
-**diving-rs** is a Rust-based workspace for analyzing Docker/OCI image layers to understand space usage, wasted bytes, secrets, duplicates, and runtime compatibility. It produces deliverables across a 6-crate Cargo workspace plus the Native Shell (`nsh 0.8.1`) app wrapper in `app/`:
+**diving-rs** is a Rust-based workspace for analyzing Docker/OCI image layers to understand space usage, wasted bytes, secrets, duplicates, and runtime compatibility. It produces deliverables across a 6-crate Cargo workspace plus the Native Shell (`nsh 0.9.0`) app wrapper in `app/`:
 - **`diving-model`** (`crates/diving-model`, published library): wasm-safe domain data models, heuristics, i18n, and recommendation types shared between the core engine and `diving-ui`.
 - **`diving-core`** (`crates/diving-core`, published library): pure Rust async analysis engine (`Analyzer::builder()...build()`) with isolated per-instance caches, singleflight deduplication, registry allowlist, progress callbacks, image diffing, Markdown rendering, and CI gates (no web framework, CLI, TUI, or config-file I/O).
 - **`diving-app`** (`crates/diving-app`, published internal helper crate): shared YAML `~/.diving/config.yml` loader, AI report generation, multi-channel outbound notifications (WeCom, Feishu, DingTalk, Slack, generic webhook), logging, and `Analyzer` factories.
-- **`diving-ui`** (`crates/diving-ui`, published library): unified Native Shell (`nsh 0.8.1`) UI component library, reactive `AppState`, capabilities-driven `DivingService`, and `tui_root` entry shared across Desktop, Web (`wasm32`), and TUI (`Idiom::Terminal`).
+- **`diving-ui`** (`crates/diving-ui`, published library): unified Native Shell (`nsh 0.9.0`) UI component library, reactive `AppState`, capabilities-driven `DivingService`, and `tui_root` entry shared across Desktop, Web (`wasm32`), and TUI (`Idiom::Terminal`).
 - **`diving`** (`crates/diving`, published binary): standalone terminal TUI (`nsh-platform-tui` over `diving-ui`, optional via the default `tui` feature) and CLI / CI gate / `diving diff` tool (`--no-default-features` yields a pure headless CLI without NSH deps). Compiles without web assets.
 - **`diving-web`** (`crates/diving-web`, `publish = false`): standalone Axum HTTP server, embedded NSH Web UI (`app/` -> `crates/diving-web/dist/`), MCP `/mcp` endpoint, and inbound `POST /api/webhook` runner packaged in the `vicanso/diving` Docker image.
-- **`nsh-app-diving`** (`app/`, excluded from root Cargo workspace): thin Native Shell (`nsh 0.8.1`) host wrapper over `diving-ui` building **Diving Desktop** (native macOS/Linux/Windows backed by `diving-core` & `diving-app`) and the **Diving Web UI** (`wasm32-unknown-unknown` backed by HTTP `WebBackend` against `diving-web`).
+- **`nsh-app-diving`** (`app/`, excluded from root Cargo workspace): thin Native Shell (`nsh 0.9.0`) host wrapper over `diving-ui` building **Diving Desktop** (native macOS/Linux/Windows backed by `diving-core` & `diving-app`) and the **Diving Web UI** (`wasm32-unknown-unknown` backed by HTTP `WebBackend` against `diving-web`).
 
 The core engine fetches image metadata from registries (Docker Hub, private registries with credentials), a local docker/podman client, or saved images (`docker save` tar, OCI archive tar, OCI layout directory), decompresses layers, and provides detailed file-level visibility into what's consuming space.
 
@@ -45,7 +45,7 @@ make dev                # Run CLI/TUI mode with test image (redis:alpine)
 make dev-docker         # Run with local docker client
 make dev-ci             # Run with CI mode enabled
 
-# Native Desktop App (Diving Desktop via nsh 0.8.1)
+# Native Desktop App (Diving Desktop via nsh 0.9.0)
 make dev-app            # Run Diving Desktop on macOS (nsh run --target macos)
 make test-app           # Run fmt/clippy/Rust tests + nsh check + nsh test in app/
 make build-app          # Build desktop nsh runtime artifacts
@@ -139,17 +139,17 @@ The workspace separates the reusable analysis engine (`diving-core`) from applic
 - **`crates/diving-app/`**: Shared app wiring
   - `config.rs`: YAML `~/.diving/config.yml` loader returning `Result<LoadedConfig, String>` + `build_http_client`, `build_cli_analyzer`, `build_web_analyzer`
   - `ai.rs`, `notify.rs`, `wecom.rs`, `summary.rs`, `logging.rs`, `env_util.rs`
-- **`crates/diving-ui/`**: Shared Native Shell (`nsh 0.8.1`) UI library for Desktop, Web, and TUI (`src/lib.rs`, `src/i18n.rs`, `theme.json`, `assets/`)
+- **`crates/diving-ui/`**: Shared Native Shell (`nsh 0.9.0`) UI library for Desktop, Web, and TUI (`src/lib.rs`, `src/i18n.rs`, `theme.json`, `assets/`)
   - `src/domain/`: pure derivations (`model.rs`, `treemap.rs`), multi-backend `DivingService` (`service/{mod,local,web}.rs`), URL launch/history routing (`launch.rs`), persistent reactive `AppState` (`state.rs`)
   - `src/ui/`: token-backed component library (`theme.rs`, `motion.rs`, `button.rs`, `controls.rs`, `data.rs`, `input.rs`, `overlay.rs`, `tabs.rs`, `code.rs`, `gallery.rs`)
   - `src/features/`: views & overlays (`sidebar.rs`, `title_bar.rs`, `landing.rs`, `inspector/{mod,layer_timeline,file_tree,treemap,findings,dockerfile}.rs`, `diff.rs`, `local_picker.rs`, `file_preview_sheet.rs`, `command_palette.rs`, `menu_and_keys.rs`, `api_token_dialog.rs`, `mcp_guide_dialog.rs`)
 - **`crates/diving/`**: Standalone CLI / NSH TUI / CI binary (`src/main.rs`, `src/cli.rs`, `src/ui/mod.rs`; optional `tui` feature enabled by default)
 - **`crates/diving-web/`**: Standalone HTTP / MCP / Webhook binary + embedded NSH Web UI (`build.rs`, `src/{main,lib,state,error,http_util,dist,middleware,controller,mcp,webhook}.rs`)
-- **`app/`**: Thin NSH host wrapper (`nsh 0.8.1`, `DESIGN.md`, `theme.json`, `nsh.json`, `web-host.js`, `src/lib.rs` re-exporting `diving_ui::*`)
+- **`app/`**: Thin NSH host wrapper (`nsh 0.9.0`, `DESIGN.md`, `theme.json`, `nsh.json`, `web-host.js`, `src/lib.rs` re-exporting `diving_ui::*`)
 
 ### Unified NSH Frontend (`crates/diving-ui/` + `app/`)
 
-- **Framework**: Pure Rust + [Native Shell](https://nsh.dev) (`nsh 0.8.1`), compiling natively for Desktop (`LocalBackend`), TUI (`nsh-platform-tui`), and `wasm32-unknown-unknown` for browsers (`WebBackend`)
+- **Framework**: Pure Rust + [Native Shell](https://nsh.dev) (`nsh 0.9.0`), compiling natively for Desktop (`LocalBackend`), TUI (`nsh-platform-tui`), and `wasm32-unknown-unknown` for browsers (`WebBackend`)
 - **Capability-Driven Backends**: `DivingService` switches UI features at runtime via `BackendCapabilities` (`local_runtimes`, `local_file_picker`, `registry_settings`, `self_updater` on Desktop; `web_api_token`, `web_mcp_guide`, `url_routing`, and browser `web-host.js` downloads via `host_call` on Web; compact keyboard-first terminal shell under `Idiom::Terminal`)
 - **Packaging & Serving**: `make build-web` runs `nsh package --target web --out .nsh/out` and stages pre-compressed `.br` assets (plus uncompressed non-`.br` icons/HTML/manifest assets) into `crates/diving-web/dist/`. `crates/diving-web/src/dist.rs` embeds them via `rust-embed`, serves `.br` directly with zero CPU to Brotli clients (`Accept-Encoding: br` + `Vary: Accept-Encoding`), and transparently decompresses on demand via `brotli-decompressor` for non-Brotli clients (which `CompressionLayer` gzips when accepted)
 - **Internationalization**: `crates/diving-ui/src/i18n.rs` (EN / ZH) and `crates/diving-model/src/i18n.rs`

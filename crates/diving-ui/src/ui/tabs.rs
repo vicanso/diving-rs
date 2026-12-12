@@ -6,8 +6,11 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::prelude::*;
 
 use crate::ui::icons::{IconName, ui_icon};
-use crate::ui::motion::{INSTANT, dur};
-use crate::ui::theme::{radius_control, radius_inset, surface_elevated};
+use crate::ui::motion::{INSTANT, fade_dur};
+use crate::ui::theme::{
+    is_terminal, radius_control, radius_inset, specular_edge, surface_elevated,
+};
+use crate::ui::typography::typo_micro_label;
 
 /// Descriptor for one workspace tab.
 #[derive(Clone)]
@@ -49,13 +52,19 @@ pub fn ui_tabs<T: Clone + PartialEq + 'static>(
         .border_1()
         .border_color(move || theme().border)
         .indicator_style(|s| {
-            s.top(px(2.5))
+            let base = s
+                .top(px(2.5))
                 .bottom(px(2.5))
                 .rounded(radius_inset)
                 .bg(surface_elevated)
                 .border_1()
                 .border_color(move || theme().border)
-                .shadow_xs()
+                .shadow_xs();
+            if is_terminal() {
+                base
+            } else {
+                base.border_t_color(specular_edge)
+            }
         })
         .children(items.into_iter().map(move |item| {
             let value = item.value;
@@ -78,7 +87,7 @@ pub fn ui_tabs<T: Clone + PartialEq + 'static>(
                 .gap_1p5()
                 .rounded(radius_inset)
                 .transition_colors()
-                .duration(move || dur(INSTANT))
+                .duration(move || fade_dur(INSTANT))
                 .hover(|s| s.opacity(0.85))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .when_some(item.icon, move |el, icon_name| {
@@ -92,17 +101,12 @@ pub fn ui_tabs<T: Clone + PartialEq + 'static>(
                         }
                     }))
                 })
-                .child(
-                    text(item.label)
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            if cur_txt.get() == val_txt {
-                                theme().foreground
-                            } else {
-                                theme().muted_foreground
-                            }
-                        }),
-                )
+                .child(typo_micro_label(text(item.label)).text_color(move || {
+                    if cur_txt.get() == val_txt {
+                        theme().foreground
+                    } else {
+                        theme().muted_foreground
+                    }
+                }))
         }))
 }

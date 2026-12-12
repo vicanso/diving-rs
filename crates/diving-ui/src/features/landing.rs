@@ -5,9 +5,11 @@ use nsh_core::prelude::*;
 use crate::domain::{AppState, RegistryRetryTarget, format_bytes};
 use crate::features::{active_failed_analyze_image, arch_select_items, registry_auth_fix_button};
 use crate::i18n::{format_user_error, t, tf};
+use crate::ui::motion::INSTANT;
 use crate::ui::{
-    BannerTone, ButtonVariant, IconName, UiSize, border_strong, font_mono_family, radius_control,
-    radius_lg, text_tertiary, theme, ui_action_card, ui_banner, ui_bare_input_with_ref,
+    BannerTone, ButtonVariant, IconName, UiSize, border_strong, entering_card_motion, fade_dur,
+    font_mono_family, is_terminal, radius_control, radius_lg, specular_edge, text_tertiary, theme,
+    typo_body, typo_display, typo_micro_label, ui_action_card, ui_banner, ui_bare_input_with_ref,
     ui_borderless_select, ui_button, ui_icon, ui_panel_titled, ui_progress_bar, ui_skeleton,
 };
 
@@ -102,22 +104,17 @@ fn launcher_heading(state: AppState) -> impl IntoElement {
                         .child(ui_icon(IconName::Logo, px(16.0), move || theme().primary)),
                 )
                 .child(
-                    text(move || t(lang.get(), "landing.eyebrow"))
-                        .text_xs()
+                    typo_micro_label(text(move || t(lang.get(), "landing.eyebrow")))
                         .font_family(font_mono_family())
-                        .font_weight(FontWeight::MEDIUM)
                         .text_color(move || theme().muted_foreground),
                 ),
         )
         .child(
-            text(move || t(lang.get(), "landing.title"))
-                .text_2xl()
-                .font_weight(FontWeight::BOLD)
+            typo_display(text(move || t(lang.get(), "landing.title")))
                 .text_color(move || theme().foreground),
         )
         .child(
-            text(move || t(lang.get(), "landing.lead"))
-                .text_sm()
+            typo_body(text(move || t(lang.get(), "landing.lead")))
                 .text_color(move || theme().muted_foreground),
         )
 }
@@ -127,6 +124,7 @@ fn unified_command_bar(state: AppState) -> impl IntoElement {
     let submit_input = state.clone();
     let submit_btn = state.clone();
 
+    let terminal = is_terminal();
     view()
         .w_full()
         .pl_3()
@@ -136,11 +134,13 @@ fn unified_command_bar(state: AppState) -> impl IntoElement {
         .bg(move || theme().card)
         .border_1()
         .border_color(move || theme().input)
-        .shadow_sm()
+        .when(!terminal, |v| v.border_t_color(specular_edge))
+        .shadow_md()
         .flex_row()
         .items_center()
         .gap_2()
         .transition_colors()
+        .duration(move || fade_dur(INSTANT))
         .hover(|s| s.border_color(border_strong))
         .focus_within(|s| s.border_color(move || theme().ring))
         .child(ui_icon(IconName::Search, px(16.0), move || {
@@ -379,7 +379,7 @@ fn error_banner(state: AppState) -> impl IntoElement {
 fn progressive_preview_card(state: AppState) -> impl IntoElement {
     let lang = state.lang;
     let cancel_state = state.clone();
-    let m = motion().entering(MotionPreset::FadeInUp);
+    let m = entering_card_motion();
 
     view().bind_motion(&m).child(ui_panel_titled(
         move || SharedString::from(t(lang.get(), "preview.title")),

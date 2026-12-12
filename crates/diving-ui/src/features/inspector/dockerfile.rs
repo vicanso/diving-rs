@@ -141,7 +141,7 @@ pub fn dockerfile_tab(state: AppState, res: Arc<DockerAnalyzeResult>) -> impl In
                                         if payload.trim().is_empty() {
                                             return;
                                         }
-                                        drop(set_clipboard(payload.clone()));
+                                        drop(set_clipboard_text(payload.clone()));
                                         let next_seq = copy_seq.get_untracked().wrapping_add(1);
                                         copy_seq.set(next_seq);
                                         copied.set(true);

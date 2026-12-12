@@ -15,6 +15,7 @@ use crate::ui::theme::{
     opcode_bg, opcode_color, radius_inset, radius_lg, size_bar_fill, size_bar_track, success,
     success_soft, treemap_slot, warning, warning_soft,
 };
+use crate::ui::typography::{typo_body, typo_micro_label, typo_section_label};
 
 /// Semantic tone for `ui_badge`. Defaults to `Neutral`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -98,10 +99,8 @@ fn build_panel(
                     .border_color(move || theme().border)
                     .when_some(title, |row, heading| {
                         row.child(
-                            text(heading)
+                            typo_section_label(text(heading))
                                 .role(AccessibilityRole::Header)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme().card_foreground),
                         )
                     })
@@ -160,12 +159,7 @@ pub fn ui_badge(label: impl IntoReactive<SharedString>, tone: BadgeTone) -> impl
         .py_0p5()
         .rounded(radius_inset)
         .bg(move || badge_bg(tone))
-        .child(
-            text(label)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || badge_fg(tone)),
-        )
+        .child(typo_micro_label(text(label)).text_color(move || badge_fg(tone)))
 }
 
 /// Monospace Dockerfile instruction pill (`FROM` / `RUN` / `COPY` / `CMD` / `META`).
@@ -263,9 +257,8 @@ pub fn ui_empty_state(
                 .child(ui_icon(icon, px(20.0), move || theme().muted_foreground)),
         )
         .child(
-            text(title)
+            typo_body(text(title))
                 .text_center()
-                .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme().foreground),
         )

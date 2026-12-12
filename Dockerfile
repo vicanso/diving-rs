@@ -1,7 +1,7 @@
 # Stage 1: build the NSH Web frontend (wasm32 static site) into crates/diving-web/dist/.
 FROM --platform=$BUILDPLATFORM rust:1.100.0 AS webbuilder
 
-ARG NSH_VERSION=v0.8.1
+ARG NSH_VERSION=v0.9.0
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends clang llvm \

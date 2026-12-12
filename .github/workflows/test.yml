@@ -6,7 +6,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  NSH_VERSION: v0.8.1
+  NSH_VERSION: v0.9.0
   RUST_VERSION: "1.100.0"
 
 jobs:

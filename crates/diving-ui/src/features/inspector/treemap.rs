@@ -744,7 +744,7 @@ fn treemap_table_list(
                 ),
         )
         .child(
-            virtual_list(
+            list(
                 move || rows.with(|list| list.len()),
                 move |at| {
                     let click_state = state.clone();

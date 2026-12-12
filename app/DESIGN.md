@@ -1,10 +1,10 @@
-# Diving Desktop 设计系统与交互规范（NSH 0.8.1）
+# Diving Desktop 设计系统与交互规范（NSH 0.9.0）
 
-> 本文档是 `Diving Desktop`（位于仓库 `app/` 子目录）在进入界面与组件开发前确立的规范性设计文档（Design System、信息架构、Motion Inventory 与验收门禁）。所有 `app/src/ui/` 基础样式控件与 `app/src/features/` 业务屏幕必须严格遵守本文档与 Native Shell（NSH `0.8.1`）`nsh-design-guides` 规范。
+> 本文档是 `Diving Desktop`（位于仓库 `app/` 子目录）在进入界面与组件开发前确立的规范性设计文档（Design System、信息架构、Motion Inventory 与验收门禁）。所有 `app/src/ui/` 基础样式控件与 `app/src/features/` 业务屏幕必须严格遵守本文档与 Native Shell（NSH `0.9.0`）`nsh-design-guides` 规范。
 
 ---
 
-## 1. 文档定位、目标平台与 NSH 0.8.1 工程前提
+## 1. 文档定位、目标平台与 NSH 0.9.0 工程前提
 
 ### 1.1 产品定位与架构前提
 
@@ -22,9 +22,9 @@
 | 窗口最小尺寸 | `960 × 640 pt` | 在最小尺寸下仍须保持主任务完整可用，禁止横向溢出与文字截断死锁 |
 | 响应式断点 | `1100 pt` | `>= 1100 pt` 为标准工作台模式；`960–1099 pt` 进入紧凑工作台模式 |
 
-### 1.3 NSH 0.8.1 强制约束清单
+### 1.3 NSH 0.9.0 强制约束清单
 
-在 `0.8.1` 版本的工具链与运行机制下，设计阶段必须纳入以下硬性工程约束：
+在 `0.9.0` 版本的工具链与运行机制下，设计阶段必须纳入以下硬性工程约束：
 
 1. **桌面自绘融合标题栏（#2348）**：隐藏操作系统默认标题栏（`TitleBarStyle::Hidden`），应用首行直接作为融合标题栏；通过 `title_bar()` 动态读取标题栏高度与原生窗口按钮占位（macOS 左侧红绿灯、Windows/Linux 右侧窗口按钮），禁止写死左侧 padding。
 2. **Capabilities 显式授权（0.6.0 #1499）**：`app/nsh.json` 若声明 `capabilities`，必须显式包含 `application: true`（主窗口、应用菜单、全局快捷键、退出与重启控制）与 `homeDir: true`（读取 `~/.diving/` 配置与缓存目录），并按需声明 `picker: true`（本地文件选择 `pick_paths` / `pick_save_path`）、`clipboard: true` 与 `openUrl`。
@@ -62,10 +62,19 @@
 | `muted` | 次级静音容器、滑块轨底、代码块内嵌区 | `#f2f3f6` | `#202227` | 无重外框的色调层级 |
 | `muted-foreground` | 次级辅助信息、字段标签、占位说明 | `#636874` | `#8b909a` | 次要信息始终用颜色层级而非单纯缩小字号 |
 | `text-tertiary` | 三级元数据（快捷键标牌、版本次标） | `#9298a4` | `#5e636e` | 自定义 Token |
+| `surface-elevated` | 弹窗与强升层对比底面 | `#ffffff` | `#323640` | 与默认面板保持明显对比台阶 |
+| `surface-subtle` | 柔和分组、列头与低调分区底色 | `#f8f9fb` | `#15171b` | 替代堆叠 `1px` 分割线的降噪表面 |
+| `sidebar-glass` | 可折叠 App Sidebar 毛玻璃材质底色 | `rgba(245, 245, 247, 0.84)` | `rgba(22, 23, 26, 0.84)` | 配合 `backdrop_blur(20pt)` + `backdrop_saturate(1.8)` |
+| `header-glass` | 48pt 内容区顶栏毛玻璃底色 | `rgba(255, 255, 255, 0.84)` | `rgba(17, 18, 20, 0.84)` | 结构导航条透光，数据正文区不透明 |
+| `popover-glass` | `Menu` / `Popover` / `Select` / `Tooltip` / `Toast` 玻璃表面 | `rgba(255, 255, 255, 0.86)` | `rgba(30, 32, 37, 0.86)` | macOS 26+ 叠加 `GlassEffect::Regular` |
+| `sheet-glass` | `Dialog` / `CommandPalette` / `Sheet` / `Drawer` 玻璃表面 | `rgba(255, 255, 255, 0.88)` | `rgba(25, 27, 31, 0.88)` | 高不透明度保障浅/深背景 WCAG AA 可读性 |
+| `specular-edge` | 玻璃表面顶部/前缘高光描边 | `rgba(255, 255, 255, 0.65)` | `rgba(255, 255, 255, 0.12)` | 仅用于浮层与玻璃表面高光边 |
 | `border` | 发丝线边界、表格横线、分割线 | `rgba(0, 0, 0, 0.07)` | `rgba(255, 255, 255, 0.065)` | 极低噪仅单侧绘制一次 |
 | `border-strong` | 强调边框、弹窗描边、悬浮加强边 | `rgba(0, 0, 0, 0.15)` | `rgba(255, 255, 255, 0.14)` | 自定义 Token |
 | `input` | 输入框与统一命令栏静态边界 | `rgba(0, 0, 0, 0.11)` | `rgba(255, 255, 255, 0.10)` | — |
 | `ring` | 键盘焦点外环（`focus_visible`） | `rgba(37, 99, 235, 0.45)` | `rgba(59, 130, 246, 0.55)` | 必须绘制在控件边框之外 |
+
+> **分层透明材质策略**：仅在浮层（`Menu`、`ContextMenu`、`Popover`、`Select`、`Tooltip`、`Dialog`、`CommandPalette`、`Toast`、`Sheet` / `Drawer`）与结构导航壳层（`Sidebar`、`48pt Header`）使用 Frosted Glass；高密度数据表面（`File Tree`、`LayerTimeline`、`Findings`、代码与 Hex 块）严格保持不透明实底。通过 `0.84–0.88` 高不透明度与自动化 WCAG AA 对比度单测直接保障可读性（无需应用内 Reduce Transparency 开关），`Idiom::Terminal` 自动回退实色 Token。
 
 #### B. 交互动作与状态变体（Per-variant Normal / Hover / Active）
 
@@ -124,16 +133,20 @@
   - 等宽字体：`IBM Plex Mono`（权重 `400`, `500`, `600`，离线打包于 `app/assets/fonts/`，零外部 CDN 请求），专用于镜像引用、文件路径、层摘要、SHA256、字节大小数字、Docker 指令与 Dockerfile、Unix 权限/UID:GID、快捷键标牌以及文件代码/Hex 预览。
 - **等宽数字对齐**：所有可比数值（效率评分、体积、占比、文件计数、Diff 增减值）必须调用 `.tabular_nums()` 并右对齐（`text_right`），避免切换或过滤时数字列抖动。
 
-### 3.2 字阶规范（Type Scale）
+### 3.2 光学字阶与低噪边界规范（Optical Type Scale）
 
-单屏最多使用 **3–4 个字号** 与 **2 个字重（Normal 400 / Semibold 600，仅局部强调使用 Medium 500）**，正文字号下限为 **`12pt`**：
+单屏最多使用 **3–4 个字号** 与 **2 个主字重（Normal 400 / Semibold 600，仅微标签使用 Medium 500）**，正文字号下限为 **`12pt`**；通过 `crates/diving-ui/src/ui/typography.rs` 为不同字号施加光学字距与行高（`Idiom::Terminal` 自动跳过字距/行高修饰）：
 
-| 级别 | NSH 类/尺寸 | 用途场景 | 字重 | 行高策略 |
+| 级别 / Helper | 尺寸与字重 | 光学字距 (`letter_spacing`) | 行高 (`line_height`) | 用途场景 |
 | --- | --- | --- | --- | --- |
-| 展示标题 | `text-2xl` (24pt) | 仅用于 Landing 页主标题 | `BOLD` (700) | 紧凑标题行高，配置 `max_font_size_multiplier` 上限防止过大字号下撑破首屏 |
-| 区块标题 | `text-base` (16pt) | 弹窗标题、抽屉标题、Finding 面板标题 | `SEMIBOLD` (600) | 单行截断或允许自然折行，`role="header"` |
-| 标准正文 | `text-sm` (14pt) | 按钮、输入框、Tab 标签、KPI 主值、命令摘要正文 | `NORMAL` / `MEDIUM` | 控件基于内容与 `min_h` 撑开，适应系统字体缩放 |
-| 密集数据 | `text-xs` (12pt) | 虚拟化文件树行、层时间线行、表格单元格、辅助标签、状态栏提示 | `NORMAL` / `MEDIUM` (Mono) | 与固定高密度行轨道协调，长文本配置可控截断与 Tooltip/完整预览 |
+| `typo_display` | `text-2xl` (24pt) · `BOLD` (700) | `-0.5pt` | `28pt` | Landing 页主标题 |
+| `typo_heading` | `text-base` (16pt) · `SEMIBOLD` (600) | `-0.25pt` | `21pt` | 弹窗标题、抽屉标题、Finding 面板标题，`role="header"` |
+| `typo_section_label` | `text-xs` (12pt) · `SEMIBOLD` (600) | `+0.3pt` | `16pt` | Sidebar 分组头、命令面板分组头、Card 小节头 |
+| `typo_body` | `text-sm` (14pt) · `NORMAL` | `0pt` | `20pt` | 标准正文、说明文、空状态说明 |
+| `typo_micro_label` | `text-xs` (12pt) · `MEDIUM` (500) | `+0.15pt` | `16pt` | Tabs、分段选项、徽标与微标签 |
+| `typo_mono_data` | `text-xs` (12pt) Mono `.tabular_nums()` | `0pt` | `16pt` | 文件树指标、时间线、SHA256、权限、`UID:GID` 等宽数据 |
+
+> **低噪边框策略**：在保留紧凑工作台信息密度的前提下，优先用 `surface-subtle` 色调台阶区分表头/工具区，并以 `mask_linear` 滚动边缘渐隐替代冗余堆叠 `1px` 分割线。
 
 ### 3.3 图标规范
 
@@ -187,11 +200,11 @@
 
 ---
 
-## 4. 桌面应用壳层与自绘标题栏（NSH 0.8.1 工作台）
+## 4. 桌面应用壳层与自绘标题栏（NSH 0.9.0 工作台）
 
 ### 4.1 全高可折叠侧边栏 + 一体化 48pt 内容顶栏
 
-依据 NSH `0.8.1` 设计规范（#2348）与 macOS 原生多栏工具范式（对标 OrbStack / Linear），桌面窗口启用 `TitleBarStyle::Hidden`，由全高可折叠 `App Sidebar`（`208pt`）与右侧 `Content Header Bar`（`48pt`）共同构成原生顶通窗口：
+依据 NSH `0.9.0` 设计规范（#2348）与 macOS 原生多栏工具范式（对标 OrbStack / Linear），桌面窗口启用 `TitleBarStyle::Hidden`，由全高可折叠 `App Sidebar`（`208pt`）与右侧 `Content Header Bar`（`48pt`）共同构成原生顶通窗口：
 
 ```text
 +-----------------------+---------------------------------------------------------------------+
@@ -246,7 +259,7 @@
 
 严格履行 NSH 三层架构边界：
 
-- `nsh_core`：布局（Taffy）、元素原语（`view`, `text`, `scroll`, `virtual_list`, `canvas`, `svg`）、响应式信号与异步调度。
+- `nsh_core`：布局（Taffy）、元素原语（`view`, `text`, `scroll`, `list`, `canvas`, `svg`）、响应式信号与异步调度。
 - `nsh_base`：无外观的行为原语（焦点、键盘导航、角色与状态暴露、拖拽与虚拟化容器）。
 - **`app/src/ui/`（本层）**：把 `nsh_base` 每一个组件按本文档第 2、3、7 节规范包装一次并冻结视觉规则。
 - **`app/src/features/`（业务页）**：**只能**引用 `crate::ui::*` 与 `nsh_core` 布局原语；严禁直接 `use nsh_base::*`，严禁出现字面量颜色、圆角、字号，严禁用 `view().on_press(..)` 代替 `ui::Button` 或列表行组件。
@@ -309,7 +322,7 @@
      - **Tab 1：`File Tree`（虚拟化文件树，最高频区）**：
        - **顶部可折叠 `CommandInspector`**：默认最多展示 6 行格式化构建指令，可点击 `Show N more lines` 展开/收起；元信息条展示 `#序号` + `Opcode` + 压缩/解压大小 + 压缩比 + 文件变更统计（`(+a / ~m / -r)`）+ 一键复制 Digest（点击后切换至 `Copied` 反馈 1.5s）+ 自动换行切换。
        - **单行过滤工具栏（空文件元数据层自动隐藏）**：当选中层为 0 文件的纯元数据/配置层时自动隐藏工具栏与空列表头（在空状态提供 `Trace across layers` 按钮）；有文件层时统一为单行紧凑条：`过滤框（带 / 快捷键提示与清除按钮）` + `体积门槛下拉` + `Modifications` 勾选 + `Expand all` / `Collapse all` 图标按钮 + `Display options`（收纳 `Compact paths` 与 `Mode & UID` 勾选菜单项）+ `Trace across layers`（窄面板自动折叠为图标按钮）。
-       - **固定表头 + `virtual_list` 虚拟化树表**：共享一致列轨道与内边距脊线，右侧滚动条紧贴滚动区右边缘，不被内边距拉进内部：
+       - **固定表头 + `list` 虚拟化树表**：共享一致列轨道与内边距脊线，右侧滚动条紧贴滚动区右边缘，不被内边距拉进内部：
          - 列 1 `Status`（`44pt`）：固定符号 `+` / `~` / `−` 配状态色；
          - 列 2 `Mode`（可选，`84pt` Mono）与 列 3 `UID:GID`（可选，`72pt` Mono）；
          - 列 4 `Size`（`76pt` Mono 右对齐 `tabular_nums`）；
@@ -331,10 +344,13 @@
        - 顶部工具栏：`Run as user` 芯片 + `Wrap lines` 开关 + `Copy` 按钮 + `Export…` 按钮；主体为占满剩余高度的只读 `CodeViewer`（`nsh_base::editor()`，语言设为 `"dockerfile"`，带行号与语法高亮）。
   5. **底部状态栏（`24pt` 高）**：左对齐当前上下文键盘快捷键提示（随当前 Tab 与焦点所在区动态提示），右对齐缓存命中状态与当前数据源模式（Registry / Local Docker / Local File）。
 
-### 视图 3：File Preview Sheet（文件预览侧抽屉）
+### 视图 3：File Preview Drawer / Sheet（自适应文件预览面板）
 
 - **主要任务**：在不打断当前层与文件树浏览上下文的前提下，安全检查容器镜像内任意文本、配置或二进制文件开头内容，或将其导出到本地磁盘。
-- **交互与布局**：从右侧滑入的 `Sheet`（支持桌面宽 `560–720 pt` 与遮罩点击 / `Esc` 关闭，关闭后焦点自动还原至触发的文件行）。
+- **自适应形态**：
+  - **桌面宽屏（`≥ 768pt`，非终端）**：右侧非阻塞并行毛玻璃抽屉（`ui_inspector_drawer`，无全屏暗色遮罩），左侧 `File Tree` 保持完全可点击与键盘方向键导航，切换文件时直接就地刷新抽屉内容；默认宽 `540pt`，支持左缘 `ColResize` 1:1 拖拽调节（限制在 `400..=900pt` 并持久化）。
+  - **窄屏（`< 768pt`，非终端）**：自底部滑出的可手势拖拽 `Sheet`（`ui_bottom_sheet`），顶部居中抓手 bar，支持 `0.68` / `Large` 双档停靠点（Detents）及向下扫动关闭。
+  - **终端（`Idiom::Terminal`）**：保留轻量模态 `ui_sheet`（关闭后焦点自动还原至触发的文件行）。
 - **内容对齐**：
   - Header：左侧文件图标 + 完整路径（可折行），右侧关闭按钮 `×`。
   - Metadata Strip：`Layer #N` + `Size` + `Mode` + `UID:GID`，右侧置 `Copy` 与 `Save as…`（调用原生 `pick_save_path` 写入文件，避免浏览器直下限制）。
@@ -350,7 +366,7 @@
   - **分段内容区**：
     1. *Layers Diff*：提示共同前缀层数量与字节数（或「No shared layers」），下方并排对比 `Only in Base` 与 `Only in Target` 层清单；
     2. *Where the Size Changed（目录变化）*：左右对齐目录名 + 净变化字节 + 发散比例条（正红橙向右、负蓝向左）；
-    3. *File Changes（文件变动）*：内部 Tabs 切分 `Added` / `Removed` / `Resized`，采用 `virtual_list` 渲染最大变更文件清单（超限显示「The largest N of M are shown」）；
+    3. *File Changes（文件变动）*：内部 Tabs 切分 `Added` / `Removed` / `Resized`，采用 `list` 渲染最大变更文件清单（超限显示「The largest N of M are shown」）；
     4. *Recommendations Diff*：分离展示 `New`（新增风险）与 `Resolved`（已解决优化）。
 - **双镜像异步加载态与局部失败**：对比同时分析两张镜像，若任一失败，明确指出是 `Base` 还是 `Target` 拉取失败并允许直接修改或重试，不丢失用户已填的另一侧引用。
 
@@ -361,7 +377,7 @@
   - Centered `Dialog`（宽 `640pt`，最大高 `520pt`）。
   - 顶部栏：`Docker` / `Podman` / `Container` 运行时 `SegmentedControl`（**已安装的 CLI 排在前面、未安装排在后面但仍可点击**；若尚未保存有效运行时偏好，默认自动选中第一个已安装的运行时）+ 实时关键词过滤框（打开自动聚焦）+ 刷新按钮。
   - 失败反馈带（条件出现）：当删除单个镜像失败时，在表格顶部展示带关闭按钮的 `BannerTone::Danger` 提示，不清空已有列表。
-  - 中部 4 列表头 + `virtual_list`：对齐脊线 `Repository:Tag`（加粗，列宽截断时悬停显示完整名称 Tooltip） | `Image ID`（短 12 位 Mono 徽章） | `Created` | `Size`（右对齐 Mono `tabular_nums`） + 右侧固定 `26pt` 行删除动作列。4 个表头均支持点击切换排序并展示 `↑` / `↓` 指示（`Size` 与 `Created` 默认先降序、再升序、第三次恢复默认序，分别按精确字节数与解析后的时间戳排序；`Repository:Tag` 与 `Image ID` 默认先升序、再降序、第三次恢复默认序），排序/过滤期间通过镜像引用（Domain Identity）保持选中行不变。键盘 `↑` / `↓` 移动选中行、`Enter` / `Space` 分析所选镜像、`Backspace` / `Delete` 触发删除确认。
+  - 中部 4 列表头 + `list`：对齐脊线 `Repository:Tag`（加粗，列宽截断时悬停显示完整名称 Tooltip） | `Image ID`（短 12 位 Mono 徽章） | `Created` | `Size`（右对齐 Mono `tabular_nums`） + 右侧固定 `26pt` 行删除动作列。4 个表头均支持点击切换排序并展示 `↑` / `↓` 指示（`Size` 与 `Created` 默认先降序、再升序、第三次恢复默认序，分别按精确字节数与解析后的时间戳排序；`Repository:Tag` 与 `Image ID` 默认先升序、再降序、第三次恢复默认序），排序/过滤期间通过镜像引用（Domain Identity）保持选中行不变。键盘 `↑` / `↓` 移动选中行、`Enter` / `Space` 分析所选镜像、`Backspace` / `Delete` 触发删除确认。
   - 底部：提示说明（调用本地 CLI 导出分析）+ `Delete…`（未选中行或正在删除时禁用）+ `Cancel` + `Analyze selected`（唯一主按钮，未选中行或正在删除时禁用）。
   - 单镜像删除与强制删除恢复：点击行末垃圾桶按钮、右键 `ContextMenu`（分析镜像 / 复制镜像引用 / 删除镜像…）、底部 `Delete…` 按钮或列表聚焦按 `Backspace` / `Delete` 后，弹出原生 `AlertDialog` 二次确认（`Delete “…”?`）；若运行时报错镜像正被容器占用或存在多标签引用冲突（如 `docker` / `podman` / `container`），自动二次弹窗提示并确认后以 `--force` 强制删除。
   - **异常处理**：若检测到所选运行时未安装或未启动守护进程，不显示空白列表——立即渲染清晰恢复向导（提示启动 daemon、按已安装优先顺序提供另外两个运行时的快捷切换按钮，或直接跳转打开本地归档/目录）。
@@ -378,78 +394,78 @@
 
 > **声音策略**：`Diving Desktop` 为专注分析与检查的开发者工具，默认并始终保持**静默（Silent）**，不添加界面交互音效。
 
-### 7.1 Motion Tokens（定义于 `app/src/ui/motion.rs`）
+### 7.1 Motion Tokens（定义于 `crates/diving-ui/src/ui/motion.rs`）
 
-全部时长、缓动与几何位移均收敛至 Token，禁止组件内部写死数字；桌面端所有高频指针响应保持在 `200ms` 以内，离场速度始终快于入场速度：
+全部时长、弹簧参数与几何位移均收敛至 Token，禁止组件内部写死数字；交互按压在 `100ms` 内响起，浮层与面板具备完整对称入/离场与可打断物理状态：
 
-| Token 名称 | 参数值 | 语义用途 |
+| Token / 工厂名称 | 参数值 | 语义用途 |
 | --- | --- | --- |
-| `duration::INSTANT` | `120ms` | 悬停洗色、边框强调色切换、微弱文字透明度变化 |
-| `duration::FAST` | `160ms` | 按钮按压形变、开关拇指滑动、Tooltip 显现/收起、Popup 离场 |
-| `duration::BASE` | `220ms` | Tab 滑块位移、分段控制器滑块切换、图标状态互换（Copy → Copied）、列表卡片展开 |
-| `duration::SLOW` | `320ms` | Dialog / Popover / Menu 入场揭示、渐进分析预览页过渡 |
-| `duration::SLOWER` | `450ms` | 仅用于初次进入工作台时分层列表前 10 项温和波浪入场（封顶延迟） |
-| `easing::EASE_OUT` | `cubic-bezier(0, 0, 0.2, 1)` | 所有入场与显露 |
-| `easing::EASE_IN_OUT` | `cubic-bezier(0.4, 0, 0.2, 1)` | 在两个位置之间平滑移动（Tab 滑块、Switch 拇指） |
-| `easing::EASE_IN` | `cubic-bezier(0.4, 0, 1, 1)` | 浮层退出、提示收起 |
-| `easing::SOFT_SETTLE` | `cubic-bezier(0.22, 1, 0.36, 1)` | 按钮按压与微弹性回落（AffectUI 风格） |
-| `spring::PANEL` | 临界阻尼 `Spring`（damping_ratio ≈ `1.0`, stiffness ≈ `280`） | File Preview Sheet 侧抽屉滑入滑出，支持手势/关闭中途反向打断 |
-| `distance::SM / MD / LG` | `4pt / 8pt / 12pt` | 文字微升 (`4pt`)、Menu/Popover 生长偏移 (`8pt`)、Dialog 入场位移 (`12pt`) |
+| `PRESS_MS` | `100ms` | 指针按下瞬间微缩放与底色反馈（快于常规点击释放周期） |
+| `INSTANT` | `120ms` | 悬停洗色、边框强调色切换、列表行状态高亮 |
+| `REDUCED_FADE_MS` | `150ms` | `reduce_motion()` 开启时的柔和透明度交叉淡入/淡出（替代 `0ms` 生硬跳切） |
+| `FAST` | `160ms` | Tooltip / Popup 快速响应与辅助渐显 |
+| `BASE` / `THEME_EASE_MS` | `220ms` | Tab 指标线过渡、Light/Dark 主题无缝切换、渐进卡片入场 |
+| `SLOW` | `320ms` | 渐进预览页揭示与中等结构过渡 |
+| `OVERLAY_EXIT_CAP_MS` | `600ms` | `OverlayPresence` 离场清理超时保险（搭配代际校验） |
+| `panel_spring()` | `Spring(duration: 340ms, damping: 1.0)` | Dialog / Command Palette / Right Drawer 入场，以及 Sidebar 折叠展宽（`animate_layout_panel()`） |
+| `exit_spring()` | `Spring(duration: 260ms, damping: 1.0)` | Dialog / Command Palette / Drawer 对称快速回退离场 |
+| `tactile_spring()` | `Spring(duration: 280ms, damping: 0.85)` | `Switch` 开关拇指与 `Tabs` / `SegmentedControl` 微欠阻尼物理滑移 |
+| `OVERLAY_OFFSET_Y` / `POPUP_OFFSET_PX` | `10pt` / `6pt` | Dialog 垂直位移 / Popover 与 Menu 锚点偏移 |
 | `scale::PRESS_BTN / PRESS_ICON` | `0.97 / 0.95` | 文本按钮与正方形图标按钮按压反馈（**列表行严禁缩放，仅加深背景**） |
-| `scale::OVERLAY_ENTER` | `0.97` | 浮层/弹窗从 `0.97` 放大进入 |
+| `OVERLAY_SCALE` | `0.97` | 浮层/弹窗从 `0.97` 弹性放大进入并对称退场 |
 
 ### 7.2 逐屏 Motion Inventory（完整 9 类状态盘点）
 
-每条在对应屏上实现并经由真机检查后才算完成；`reduce_motion()` 开启时均按最后一列执行，任何核心操作与状态均不依赖动效即可理解。
+每条在对应屏上实现并经由检查后才算完成；`reduce_motion()` 开启时，均按最后列退化为柔和 **`150ms` (`REDUCED_FADE_MS`) 透明度交叉淡入/淡出**并剥离位移、缩放与弹簧，任何核心操作与状态均不依赖动效即可理解。
 
 #### 7.2.1 全局壳层、标题栏与通用控件
 
 | 状态变化类型 | 具体场景 | NSH 实现工具与 Tokens | 减弱动态效果 (`reduce_motion`) |
 | --- | --- | --- | --- |
-| 1. 按压与悬停 | 所有 `Button` / `IconButton` | Hover：`transition_colors` (`INSTANT`, `EASE_OUT`)；Press：`transition_transform` (`FAST`, `SOFT_SETTLE`, `scale(0.97)` / 图标 `0.95`) | 保留清晰状态切换，关闭缩放形变与过渡时长（`0ms`） |
-| 1. 按压与悬停 | 标题栏图标按钮、列表/表格行 | 列表行仅变底色（`transition_colors`, `INSTANT`），**严禁缩放** | 立即切色 |
-| 2. 图标与文案切换 | `Copy` ⇄ `Copied` 反馈、暗色/亮色太阳月亮图标 | `AnimatedValue` 交错缩放+淡入淡出（旧图标缩至 `0.25` 淡出，新图标放大进入，`BASE`） | 立即替换文案与图标 |
-| 3. 选中项移动 | Tab 切换（Files / Treemap / Findings / Dockerfile）、分段控制（Light/Dark/Sys, EN/中） | 单一滑块背景用 `AnimatedValue` + `timing` (`BASE`, `EASE_IN_OUT`) 随当前项平移，不逐个销毁重绘 | 滑块瞬间跳至目标项 |
-| 5. 浮层开关 | `Menu`、`ContextMenu`、`Select`、`Popover` | `popup_starting_style` / `popup_ending_style`：从锚点角 `scale(0.97)` + `8pt` 偏移 + 透明度淡入（开 `BASE`/`EASE_OUT`，关 `FAST`/`EASE_IN`） | 立即出现/关闭 |
-| 5. 浮层开关 | `Dialog`（对比/本地镜像选择器）、`CommandPalette` | `motion()`：backdrop 淡入 + 内容区上浮 `12pt` 与 `scale(0.97)`（`SLOW`, `EASE_OUT`）；退出用 `FAST`, `EASE_IN` | 立即显示/消失 |
-| 8. 加载与进度 | 顶部异步分析进度条、按钮提交 Spinner | 确定进度：宽度由 `AnimatedValue` 平滑插值 (`FAST`)；未知等待：细微脉冲透明度 | 确定进度直接跳转；静止占位图标不旋转脉冲 |
-| 8. 加载与进度 | 应用内更新状态提示与菜单进度 | 检查/下载/校验/安装状态在 `⋯` 菜单与右上角 Status Toast 就地反馈，下载失败给出重试入口 | 直接更新文本提示与状态徽标 |
+| 1. 按压与悬停 | 所有 `Button` / `IconButton` | Hover：`transition_colors` (`INSTANT`)；Press：`transition_transform` (`PRESS_MS = 100ms`, `SOFT_SETTLE`, `scale(0.97)` / 图标 `0.95`) | 关闭缩放形变与位置动画，过渡使用 `REDUCED_FADE_MS (150ms)` 透明度/色调变化 |
+| 1. 按压与悬停 | 标题栏图标按钮、列表/表格行 | 列表行仅变底色（`transition_colors`, `fade_dur(INSTANT)`），**严禁缩放** | `150ms` 淡切状态 |
+| 2. 主题切换 | Light / Dark / System 外观切换 | 窗口根画布与核心工作台容器启用 `transition_colors` (`theme_dur() = 220ms`) | 缩短为 `150ms` 柔和色彩过渡 |
+| 3. 选中项移动 | Tab 切换（Files / Treemap / Findings / Dockerfile）、分段控制（Light/Dark/Sys, EN/中）、`ui_switch` | 滑块/拇指绑定 `tactile_spring()` (`280ms, damping 0.85`) | `150ms` 淡入/瞬切目标状态，关闭物理回弹 |
+| 5. 浮层开关 | `Menu`、`ContextMenu`、`Select`、`Popover` | 锚点 `origin()` 处结合透明度与位移对称开关（`Menu` / `Popover` / `Select` 使用 `panel_spring` / `FAST` 对称退出）；毛玻璃配合 `GlassEffect::Regular` | `REDUCED_FADE_MS (150ms)` 仅透明度交叉淡入/淡出（无缩放/位移） |
+| 5. 浮层开关 | `Dialog`（对比/本地镜像选择器）、`CommandPalette`、`Toast` | `OverlayPresence`（`panel_spring(340ms)` 进、`exit_spring(260ms)` 退），关闭中途 `reopen` 零闪烁打断并设置退场 `PointerEvents::None`；`Toast` 右入右出对称过渡 | `REDUCED_FADE_MS (150ms)` 仅透明度交叉淡入/淡出 |
+| 8. 加载与进度 | 顶部异步分析进度条、按钮提交 Spinner | 确定进度：宽度由 `AnimatedValue` 平滑插值 (`FAST`)；未知等待：细微脉冲透明度 | 直接更新进度宽度，仅保留 `150ms` 状态淡入 |
+| 8. 加载与进度 | 应用内更新状态提示与菜单进度 | 检查/下载/校验/安装状态在 `⋯` 菜单与右上角 Frosted Toast 就地反馈，下载失败给出重试入口 | 直接更新文本提示与状态徽标 |
 | 9. 持续或实时状态 | 未触发交互的静置工具栏与数据面板 | **无动效**（克制专业工作台，静止区域绝不做呼吸、光晕或漂浮装饰） | 同上 |
 
 #### 7.2.2 Landing（首页）与渐进分析预览（Progressive Preview）
 
 | 状态变化类型 | 具体场景 | NSH 实现工具与 Tokens | 减弱动态效果 (`reduce_motion`) |
 | --- | --- | --- | --- |
-| 4. 内容到达/离开 | 首次请求 > 500ms 切入 Progressive Preview 骨架卡片 | `motion().entering(..)` 上浮 `8pt` + 淡入 (`BASE`, `EASE_OUT`)；避免直接闪烁 | 立即呈现预览页 |
-| 4. 内容到达/离开 | 本地/历史镜像列表初加载 | 仅首次挂载前 10 行做交错入场（每行 +40ms 上限 400ms，`BASE`）；重排序与复用无波浪 | 直接全部静态出现 |
-| 6. 布局变化 | 提交失败后 Inline Error 横幅展开/收起 | 在状态变更前调用一次 `LayoutAnimation` (`FAST`, `EASE_OUT`) | 立即展开/收起 |
+| 4. 内容到达/离开 | 首次请求 > 500ms 切入 Progressive Preview 骨架卡片 | `entering_card_motion()`：上浮 `8pt` + 淡入 (`BASE`, `EASE_OUT`)；避免直接闪烁 | `REDUCED_FADE_MS (150ms)` 仅透明度淡入 |
+| 4. 内容到达/离开 | 本地/历史镜像列表 | 取消波浪交错（Zero wave stagger），密集列表即时就位；重排序直接刷新 | 即时呈现 |
+| 6. 布局变化 | 提交失败后 Inline Error 横幅展开/收起 | 在状态变更前调用 `animate_layout_panel()` | `150ms` 淡入横幅，无位移挤压 |
 | 8. 加载与进度 | 逐层下载/解压百分比更新 | `ProgressBar` 轨道指示条基于节流后的 `ProgressCallback` 平滑过渡 (`FAST`)；**禁止**在列表数字刷新上做数字跳动动画 | 进度条直接更新宽度 |
 
 #### 7.2.3 Image Inspector Workspace（主检视工作台）
 
 | 状态变化类型 | 具体场景 | NSH 实现工具与 Tokens | 减弱动态效果 (`reduce_motion`) |
 | --- | --- | --- | --- |
-| 2. 图标与文案切换 | 文件树目录折叠/展开箭头（▸ → ▾） | 图标旋转 90° (`transition_transform`, `FAST`, `EASE_IN_OUT`) | 立即切换箭头朝向 |
-| 3. 选中项移动 | `LayerTimeline` 当前层切换 | 选中层背景使用瞬时状态切色或轻量平移高亮 (`FAST`)；列表快速键盘连按可打断并直达最终位置 | 立即切换选中底色 |
-| 4. 内容到达/离开 | Stale 缓存横幅出现或被关闭 | `motion()` 纵向进入/退出（`BASE`） | 立即出现/关闭 |
-| 5. 浮层开关 | `CommandInspector` 长指令折叠与展开（「Show N more lines」） | 调用一次 `LayoutAnimation` (`BASE`, `EASE_OUT`) 让下方工具栏与树平滑退让 | 立即展开/收起 |
-| 6. 布局变化 | 窄窗口或用户切换左侧栏显示/折叠、勾选显示 `Mode & UID` 列 | 由用户点击触发的显隐切换前调一次 `LayoutAnimation` (`BASE`)；**拖拉窗口 resize 过程中严禁启动 LayoutAnimation** | 立即调整分栏 |
+| 2. 图标与文案切换 | 文件树目录折叠/展开箭头（▸ → ▾） | 图标旋转 90° (`transition_transform`, `FAST`, `EASE_IN_OUT`) | `150ms` 柔和切态，无旋转 |
+| 3. 选中项移动 | `LayerTimeline` 当前层切换 | 选中层背景使用轻过渡 (`fade_dur(INSTANT)`)；**无波浪交错**，列表快速键盘连按即时直达 | 立即切换选中底色 |
+| 4. 内容到达/离开 | Stale 缓存横幅出现或被关闭 | `entering_card_motion()` (`BASE`) | `150ms` 透明度淡入/淡出 |
+| 5. 浮层开关 | `CommandInspector` 长指令折叠与展开（「Show N more lines」） | 调一次 `animate_layout_panel()` 让下方工具栏与树平滑退让 | 无位移直切 |
+| 6. 布局变化 | 切换左侧 `Sidebar` 折叠/展开（`Mod+\` 或工具栏按钮）、切换元信息列 | 用户触发前调用一次 `animate_layout_panel()`（基于 `panel_spring(340ms, 1.0)`）；**拖拉窗口 resize 过程中严禁启动 LayoutAnimation** | 立即调整分栏布局 |
 | 7. 拖拽与释放 | `LayerTimeline` 与主面板中间分割条拖拽 | **拖拽过程中严格 1:1 跟随指针（0 延迟、不加缓动）**；到达最小/最大边界即止 | 1:1 跟随 |
-| 9. 持续或实时状态 | `virtual_list` 数万行文件树滚动、过滤关键词即时刷新 | **显式无动效**：高频率复用单元、行内数字与文件过滤必须 0ms 瞬时响应，绝不能在回收单元挂 `motion` 或入场动画 | 无动效 |
+| 9. 持续或实时状态 | `list` 数万行文件树滚动、过滤关键词即时刷新 | **显式无动效**：高频率复用单元、行内数字与文件过滤必须 0ms 瞬时响应，绝不能在回收单元挂 `motion` 或入场动画 | 无动效 |
 | 9. 持续或实时状态 | Treemap 指针在各目录块间移动悬停 | **显式无动效**：悬停信息板在固定位置就地替换文本与数值（`No flicker`），严禁每过一个矩形就淡出重新入场 | 无动效 |
-| 9. 持续或实时状态 | Treemap 点击目录下钻 / 面包屑回退 | 新层级区域整体微缩淡入 (`FAST`, `EASE_OUT`) | 立即切换视图层 |
+| 9. 持续或实时状态 | Treemap 点击目录下钻 / 面包屑回退 | 新层级区域整体微缩淡入 (`FAST`, `EASE_OUT`) | `150ms` 透明度交叉淡入 |
 
-#### 7.2.4 File Preview Sheet（预览侧抽屉）、Local Picker 与 Diff View
+#### 7.2.4 File Preview Drawer / Sheet、Local Picker 与 Diff View
 
 | 状态变化类型 | 具体场景 | NSH 实现工具与 Tokens | 减弱动态效果 (`reduce_motion`) |
 | --- | --- | --- | --- |
-| `5. 浮层开关` | `FilePreviewSheet` 右侧滑入与关闭 | NSH `0.7.0` `Transition::spring(spring::PANEL)` 从右侧边缘滑入，背景遮罩淡入 (`BASE`)；支持关闭中途再选中另一文件直接替换内容而**不闪关抽屉** | 立即显现/关闭 |
-| 7. 拖拽与释放 | 若支持抽屉左边界调宽拖拽 | 拖拽跟随鼠标 1:1 变更宽度，松手吸附或保留当前宽度 | 1:1 跟随 |
-| `3. 选中项移动` | Diff View 顶部 `Added / Removed / Resized` 子 Tab 切换 | 与全局 `Tabs` 共用单一 `AnimatedValue` 滑块 (`BASE`, `EASE_IN_OUT`) | 立即跳切 |
-| `4. 内容到达/离开` | 点击 Diff View 的 `Swap`（交换 Base/Target） | 双侧标题栏与指标数据轻量交叉淡入 (`FAST`)，明确反馈已对调 | 立即刷新 |
-| `3. 选中项移动` | Local Picker 顶部 `Docker` / `Podman` / `Container` 分段切换 | 单一滑块背景 `AnimatedValue` + `timing` (`BASE`, `EASE_IN_OUT`) | 立即跳切 |
-| `2. 图标与文案切换` | Local Picker 表头排序列与方向指示（`↑` / `↓`） | 颜色瞬时过渡 (`INSTANT`)，列表重排零波浪动画（保持选中引用） | 立即更新指示与行序 |
-| `6. 布局变化` | Local Picker 删除失败提示横幅展开/收起 | 状态更新前触发 `LayoutAnimation` (`FAST`, `EASE_OUT`) | 立即展开/收起 |
+| `5. 浮层开关` | 桌面 `File Preview Drawer` 与窄屏 `Bottom Sheet` 开关 | `drawer_presence()`（`panel_spring(340ms)` 滑入、`exit_spring(260ms)` 滑出）或手势交互 `ui_bottom_sheet`；支持关闭中途再选中另一文件直接在右侧抽屉原地刷新内容而**不闪关抽屉** | `REDUCED_FADE_MS (150ms)` 仅透明度交叉淡入/淡出 |
+| 7. 拖拽与释放 | 桌面抽屉左缘拖拽调宽（`400..=900pt`） / 窄屏 `Bottom Sheet` 手势拖拽 | 拖拽全程严格 1:1 跟随指针（0 延迟、无缓动），仅松手后持久化宽度或回弹 Detent | 1:1 跟随 |
+| `3. 选中项移动` | Diff View 顶部 `Added / Removed / Resized` 子 Tab 切换 | 与全局 `Tabs` 共用 `tactile_spring()` 物理滑块 | `150ms` / 直切 |
+| `4. 内容到达/离开` | 点击 Diff View 的 `Swap`（交换 Base/Target） | 双侧标题栏与指标数据轻量交叉淡入 (`FAST`)，明确反馈已对调 | `150ms` 淡换 |
+| `3. 选中项移动` | Local Picker 顶部 `Docker` / `Podman` / `Container` 分段切换 | 共用分段控制 `tactile_spring()` | `150ms` / 直切 |
+| `2. 图标与文案切换` | Local Picker 表头排序列与方向指示（`↑` / `↓`） | 颜色轻过渡 (`fade_dur(INSTANT)`)，列表重排零波浪动画（保持选中引用） | 立即更新指示与行序 |
+| `6. 布局变化` | Local Picker 删除失败提示横幅展开/收起 | 状态更新前触发 `animate_layout_panel()` | 立即展开/收起 |
 | `5. 浮层开关` | Local Picker 删除与强制删除二次确认 | 平台原生 `AlertDialog`（`NSAlert` / 系统告警框） | 遵循系统减弱动态效果 |
 
 ---
@@ -522,7 +538,7 @@
 
 1. **外置高清 Focus Ring**：所有可聚焦控件统一配置 `.focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))`（或 2pt 外扩偏置环），仅在鼠标点击时不打扰视觉，键盘跳转时清晰锐利。
 2. **Overlay 焦点闭环**：打开 `Dialog`、`Sheet`、`CommandPalette` 或 `Menu` 时，焦点自动移入其内部首个可交互元素；按下 `Esc` 或点击完成关闭后，**必须将焦点精准归还至原先的触发控件**。
-3. **语义角色完整性**：禁止用可点击的 `view()` 冒充按钮或列表选项；`ui::Button`、`ui::Tabs`、`Menu`、`virtual_list` 行必须完整传递 `AccessibilityRole` 与选中/展开/禁用状态。
+3. **语义角色完整性**：禁止用可点击的 `view()` 冒充按钮或列表选项；`ui::Button`、`ui::Tabs`、`Menu`、`list` 行必须完整传递 `AccessibilityRole` 与选中/展开/禁用状态。
 4. **纯图标必须命名**：全部仅图标控件强制在编译期 API 签名为必传 `accessibility_label: impl Into<SharedString>`；装饰性图标、分隔符与微条标注隐身（`accessibility_elements_hidden(true)`）。
 5. **多模态状态编码**：
    - 文件树操作不单靠绿/黄/红着色，行首必带 `+`、`~`、`−` 等宽字符并暴露为可读标签（如 `Added, usr/bin/redis-server, 12.4 MB`）。
@@ -540,38 +556,38 @@
 
 ### 10.2 执行级 Finishing Checklist（逐项核查，未核即未过）
 
-#### 桌面自绘标题栏（NSH 0.8.1 工作台规范）
+#### 桌面自绘标题栏（NSH 0.9.0 工作台规范）
 - [ ] 系统标题栏已隐藏（`TitleBarStyle::Hidden`），应用上方无系统灰/白原生标题横条。
 - [ ] 原生窗口按钮安全空间（macOS 红绿灯 `left`、Win/Linux 窗口控制按钮 `right`）直接读取自 `title_bar()`，窗口首行直接承载品牌/搜索/操作而非空条。
 - [ ] 标题栏空白背景支持拖拽窗口与双击缩放，交互按钮/输入框标记 `.window_drag(false)` 不抢拖拽事件。
 
 #### 圆角与同心几何
-- [ ] 全部圆角仅来自 `radius-lg` (`10pt`)、`radius` (`6pt`)、`radius-inset` (`4pt`) 与受限 `rounded-full`，无一处一值字面量。
+- [ ] 全部圆角仅来自 `radius-lg` (`12pt`)、`radius` (`7pt`)、`radius-inset` (`5pt`) 与受限 `rounded-full`，无一处一值字面量。
 - [ ] 嵌套圆角满足同心关系 `inner ≈ max(0, outer − gap)`，选中填充与内部滚动列表均正确裁切不溢出。
 
 #### 排版与数字
-- [ ] 仅使用 4 级字号，正文不低于 `12pt`；UI 文字使用 `IBM Plex Sans` + 系统 CJK 回退，代码/路径/数字/权限使用 `IBM Plex Mono`。
+- [ ] 仅使用 4 级字号，正文不低于 `12pt`；UI 文字使用平台原生字体栈（macOS 为 SF Pro + 苹方），代码/路径/数字/权限使用 `IBM Plex Mono`，字距与行高通过 `typography.rs` 光学 helper 统一配置。
 - [ ] 所有表格/时间线数值右对齐并启用 `.tabular_nums()`，在系统调大字号时按钮与输入行基于 `min_h` 自然伸展而不裁剪文字。
 
 #### 间距与渲染像素对齐
 - [ ] 所有间隙来自 `2 / 4 / 8 / 12 / 16 / 24 / 32 pt` 尺度；组件自己管理 padding，父容器只管 `gap_*`，无双倍内边距。
 - [ ] 同级区段（`LayerTimeline` 各行、`VirtualFileTree` 表头与行、Diff 指标表）保持严格垂直列脊线；缺失可选列（如无 tag、无 UID）时不引发后续列错位。
-- [ ] 分割线由单一边界拥有者绘制 `1pt` 发丝线（无 `2px` 叠边）；垂直滚动条贴近对应滚动区最右外缘。
+- [ ] 分割线由单一边界拥有者绘制 `1pt` 发丝线（无 `2px` 叠边），能用 `surface-subtle` 台阶与滚动缘 `mask_linear` 区分时不额外加线；垂直滚动条贴近对应滚动区最右外缘。
 
 #### 色彩与表面
-- [ ] 代码零字面量 hex/`rgb()`；100% 源自 `app/theme.json` 并在 Light / Dark 下保持足够文字与边界对比度。
-- [ ] 主工作台呈扁平表面，阴影仅用于浮层（`Menu`/`Popover`/`Select`/`Tooltip` 统一共用一组处理，`Dialog`/`Sheet` 更高层级）；每块决策区仅一个 `Primary` 按钮。
+- [ ] 代码零字面量 hex/`rgb()`；100% 源自 `app/theme.json` 并在 Light / Dark 下保持足够文字与边界对比度（含毛玻璃 Token）。
+- [ ] 数据工作台呈扁平不透明表面，毛玻璃与阴影分层仅用于浮层（`Menu`/`Popover`/`Select`/`Tooltip`/`Toast` 与 `Dialog`/`CommandPalette`/`Sheet`/`Drawer`）及导航壳层（`Sidebar`/`Header`）；每块决策区仅一个 `Primary` 按钮。
 
 #### 悬停与按压反馈
 - [ ] 所有可点按钮/标签/列表行均在桌面端响应温和悬停洗色，不可点文本/微条无虚假悬停反应。
-- [ ] 所有 `Button` / `IconButton` 有显式 `active` 按压缩放（`0.97` / `0.95`）与底色加深；`LayerTimeline` 与 `VirtualFileTree` 行按压仅加深底色，**不缩放**；禁用控件无悬停与按压反应。
+- [ ] 所有 `Button` / `IconButton` 有显式 `active` 按压缩放（`0.97` / `0.95`，`PRESS_MS = 100ms`）与底色加深；`LayerTimeline` 与 `VirtualFileTree` 行按压仅加深底色，**不缩放**；禁用控件无悬停与按压反应。
 
 #### `ui` 层纯净度与组件规范
 - [ ] `features/*` 内无直接导入 `nsh_base::*`，无孤立风格字面量，无用 `view` 手写的伪按钮；全部基础样式均已在 `ui-gallery` 经过验证。
-- [ ] `Menu` / `Popover` / `Select` / `Dialog` / `Sheet` 职责不混用，图标按钮全部正方形、尺寸统一且含 Tooltip 与英文 `accessibility_label`。
+- [ ] `Menu` / `Popover` / `Select` / `Dialog` / `Sheet` / `Drawer` 职责不混用，图标按钮全部正方形、尺寸统一且含 Tooltip 与英文 `accessibility_label`。
 
 #### 动效、性能与无障碍（阻塞项）
-- [ ] 第 7 节 Motion Inventory 中每条对应动效已在真机验证到位；打开 Reduced Motion 时全部过渡瞬时、无缩放/波浪，且信息理解无损。
-- [ ] `nsh run --trace` 下滚动、过滤万级文件树以及在 `LayerTimeline` 快速切换层时，确认 **仅变更节点更新，不重建整颗 `virtual_list` 树**。
+- [ ] 第 7 节 Motion Inventory 中每条对应动效已在真机或受控驱动验证到位；打开 Reduced Motion 时全部交互收敛为 `150ms` 温和透明度交叉淡入/淡出、无缩放/位移/波浪，且信息理解无损；应用保持绝对静默（无交互音效）。
+- [ ] `nsh run --trace` 下滚动、过滤万级文件树以及在 `LayerTimeline` 快速切换层时，确认 **仅变更节点更新，不重建整颗 `list` 树**。
 - [ ] 脱离鼠标仅凭键盘（`Tab` / `方向键` / `Enter` / `Space` / `Esc` / `Mod+K`）可独立走完「搜索/选本地镜像 → 查看层与文件树 → 打开并导出预览 → 查看 Treemap & Findings → 发起镜像 Diff」全流程；焦点环清晰不被裁剪；VoiceOver 可准确朗读操作类型（`+`/`~`/`−`）与按钮角色。
 - [ ] 空状态、渐进预览加载状态、超时报错、Stale 离线状态及权限拒止状态全部完备呈现且具备明确恢复操作。

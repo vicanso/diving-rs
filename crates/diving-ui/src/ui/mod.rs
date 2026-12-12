@@ -1,7 +1,7 @@
 //! App-owned styled component library built over `nsh_base`.
 //!
 //! Feature modules (`features/*`) must compose UI strictly from this module
-//! and `nsh_core` layout primitives (`view`, `text`, `scroll`, `virtual_list`).
+//! and `nsh_core` layout primitives (`view`, `text`, `scroll`, `list`).
 
 pub mod button;
 pub mod code;
@@ -15,6 +15,7 @@ pub mod motion;
 pub mod overlay;
 pub mod tabs;
 pub mod theme;
+pub mod typography;
 
 pub use button::{
     ButtonVariant, UiSize, ui_action_card, ui_button, ui_disclosure_button, ui_icon_button,
@@ -42,20 +43,30 @@ pub use input::{
     InputEscape, InputSubmit, ui_bare_input_with_ref, ui_field, ui_input, ui_input_with_ref,
     ui_password_input, ui_password_input_with_submit, ui_search_input, ui_search_input_with_escape,
 };
-pub use motion::animate_layout_fast;
+pub use motion::{
+    animate_layout_fast, animate_layout_panel, entering_card_motion, fade_dur, theme_dur,
+};
 pub use nsh_base::{SelectItem, theme};
 pub use nsh_core::geometry::Axis;
 pub use overlay::{
     Anchor, BannerTone, CommandItem, SwipeDirection, ToastManager, ToastMotion, ToastOptions,
-    ToastStackState, ToastTransitionStatus, format_shortcut_hint, ui_banner, ui_check_menu_item,
-    ui_command_palette, ui_conditional_tooltip, ui_confirm_destructive, ui_context_menu,
-    ui_destructive_menu_item, ui_dialog, ui_menu, ui_menu_item, ui_menu_separator, ui_popover,
-    ui_popover_controlled, ui_sheet, ui_toast, ui_toast_stack, ui_tooltip,
+    ToastStackState, ToastTransitionStatus, format_shortcut_hint, ui_banner, ui_bottom_sheet,
+    ui_check_menu_item, ui_command_palette, ui_conditional_tooltip, ui_confirm_destructive,
+    ui_context_menu, ui_destructive_menu_item, ui_dialog, ui_inspector_drawer, ui_menu,
+    ui_menu_item, ui_menu_separator, ui_popover, ui_popover_controlled, ui_sheet, ui_toast,
+    ui_toast_stack, ui_tooltip,
 };
 pub use tabs::{TabOption, ui_tabs};
 pub use theme::{
-    THEME_JSON, app_tokens, border_strong, danger, danger_soft, diverge_down, diverge_up,
-    file_kind_color, font_mono_family, info, info_soft, is_terminal, radius_control, radius_inset,
-    radius_lg, register_fonts, success, success_soft, surface_active, surface_elevated,
-    switch_thumb, switch_track, text_tertiary, treemap_ink, treemap_slot, warning, warning_soft,
+    THEME_JSON, app_tokens, apply_frosted_header, apply_frosted_sheet_surface,
+    apply_frosted_sidebar, apply_scroll_edge_fade_horizontal_end, apply_scroll_edge_fade_vertical,
+    border_strong, danger, danger_soft, diverge_down, diverge_up, file_kind_color,
+    font_mono_family, frosted_popover_style, header_glass, info, info_soft, is_terminal,
+    popover_glass, radius_control, radius_inset, radius_lg, register_fonts, sheet_glass,
+    sidebar_glass, specular_edge, success, success_soft, surface_active, surface_elevated,
+    surface_subtle, switch_thumb, switch_track, text_tertiary, treemap_ink, treemap_slot, warning,
+    warning_soft,
+};
+pub use typography::{
+    typo_body, typo_display, typo_heading, typo_micro_label, typo_mono_data, typo_section_label,
 };

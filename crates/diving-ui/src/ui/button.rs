@@ -5,7 +5,9 @@ use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
 
 use crate::ui::icons::{IconName, ui_icon, ui_spinner};
-use crate::ui::motion::{FAST, PRESS_BTN_SCALE, PRESS_ICON_SCALE, SOFT_SETTLE, dur, press_scale};
+use crate::ui::motion::{
+    INSTANT, PRESS_BTN_SCALE, PRESS_ICON_SCALE, PRESS_MS, dur, fade_dur, press_scale,
+};
 use crate::ui::overlay::{format_shortcut_hint, subscribe_any_menu_open, ui_tooltip};
 use crate::ui::theme::{
     border_strong, danger, destructive_active, destructive_foreground, destructive_hover,
@@ -181,8 +183,8 @@ pub fn ui_button(
         .gap(size.gap())
         .rounded(move || size.radius())
         .transition_all()
-        .duration(move || dur(FAST))
-        .ease_bezier(SOFT_SETTLE.0, SOFT_SETTLE.1, SOFT_SETTLE.2, SOFT_SETTLE.3)
+        .duration(move || fade_dur(PRESS_MS))
+        .ease_out()
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.5))
         .style_when(loading, |s| s.opacity(0.85))
@@ -232,7 +234,7 @@ pub fn ui_sidebar_item(
         .gap_2()
         .rounded(radius_inset)
         .transition_colors()
-        .duration(move || dur(FAST))
+        .duration(move || fade_dur(INSTANT))
         .selected_style(|s| s.bg(surface_active))
         .hover(|s| s.bg(move || theme().sidebar_accent))
         .active(|s| s.bg(secondary_active))
@@ -309,7 +311,7 @@ pub fn ui_recent_item(
         .gap_0p5()
         .rounded(radius_inset)
         .transition_colors()
-        .duration(move || dur(FAST))
+        .duration(move || fade_dur(INSTANT))
         .selected_style(|s| s.bg(surface_active))
         .hover(|s| s.bg(move || theme().sidebar_accent))
         .active(|s| s.bg(secondary_active))
@@ -379,8 +381,8 @@ pub fn ui_action_card(
         .border_1()
         .border_color(move || theme().border)
         .transition_all()
-        .duration(move || dur(FAST))
-        .ease_bezier(SOFT_SETTLE.0, SOFT_SETTLE.1, SOFT_SETTLE.2, SOFT_SETTLE.3)
+        .duration(move || fade_dur(PRESS_MS))
+        .ease_out()
         .hover(|s| s.bg(move || theme().accent).border_color(border_strong))
         .active(|s| press_scale(s.bg(secondary_hover), PRESS_BTN_SCALE))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
@@ -439,7 +441,7 @@ pub fn ui_image_pill_button(
             .gap_1p5()
             .rounded(radius_control)
             .transition_colors()
-            .duration(move || dur(FAST))
+            .duration(move || fade_dur(INSTANT))
             .hover(|s| s.bg(move || theme().accent))
             .active(|s| press_scale(s.bg(secondary_hover), PRESS_BTN_SCALE))
             .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
@@ -493,8 +495,8 @@ pub fn ui_icon_button(
         .justify_center()
         .rounded(move || size.radius())
         .transition_all()
-        .duration(move || dur(FAST))
-        .ease_bezier(SOFT_SETTLE.0, SOFT_SETTLE.1, SOFT_SETTLE.2, SOFT_SETTLE.3)
+        .duration(move || fade_dur(PRESS_MS))
+        .ease_out()
         .selected_style(|s| s.bg(move || theme().accent))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.45))
@@ -571,8 +573,8 @@ fn build_menu_trigger_icon(
         .justify_center()
         .rounded(move || size.radius())
         .transition_all()
-        .duration(move || dur(FAST))
-        .ease_bezier(SOFT_SETTLE.0, SOFT_SETTLE.1, SOFT_SETTLE.2, SOFT_SETTLE.3)
+        .duration(move || fade_dur(PRESS_MS))
+        .ease_out()
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .disabled_style(|s| s.opacity(0.45));
 
@@ -700,9 +702,14 @@ pub fn ui_table_sort_header(
         .when(!align_end, |b| b.justify_start())
         .rounded(radius_inset)
         .transition_colors()
-        .duration(move || dur(FAST))
+        .duration(move || fade_dur(INSTANT))
         .hover(|s| s.opacity(0.85))
-        .active(|s| press_scale(s, PRESS_BTN_SCALE))
+        .active(|s| {
+            press_scale(s, PRESS_BTN_SCALE)
+                .transition_transform()
+                .duration(move || dur(PRESS_MS))
+                .ease_out()
+        })
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring));
 
     if align_end {
@@ -765,8 +772,8 @@ pub fn ui_disclosure_button(
         .gap(size.gap())
         .rounded(move || size.radius())
         .transition_all()
-        .duration(move || dur(FAST))
-        .ease_bezier(SOFT_SETTLE.0, SOFT_SETTLE.1, SOFT_SETTLE.2, SOFT_SETTLE.3)
+        .duration(move || fade_dur(PRESS_MS))
+        .ease_out()
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(dynamic(move || {
             ui_icon(
@@ -804,6 +811,8 @@ pub fn ui_selectable_row_button(
         .on_press(on_press)
         .w_full()
         .rounded(radius_inset)
+        .transition_colors()
+        .duration(move || fade_dur(INSTANT))
         .hover(|s| s.bg(move || theme().accent))
         .active(|s| s.bg(secondary_active))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))

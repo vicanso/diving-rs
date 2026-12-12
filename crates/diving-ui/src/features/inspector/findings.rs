@@ -8,9 +8,9 @@ use nsh_core::prelude::*;
 use crate::domain::{AppState, compute_what_if_projection, format_bytes};
 use crate::i18n::{UiLang, localize_category, localize_severity, strip_inline_markdown, t, tf};
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, IconName, UiSize, font_mono_family, is_terminal,
-    radius_inset, theme, ui_badge, ui_banner, ui_button, ui_empty_state, ui_panel_titled,
-    ui_separator,
+    BadgeTone, BannerTone, ButtonVariant, IconName, UiSize, apply_scroll_edge_fade_vertical,
+    font_mono_family, is_terminal, radius_inset, theme, typo_body, ui_badge, ui_banner, ui_button,
+    ui_empty_state, ui_panel_titled, ui_separator,
 };
 
 const FINDINGS_COLLAPSED_LIMIT: usize = 40;
@@ -57,7 +57,7 @@ pub fn findings_tab(
     let res_unstripped = res.clone();
 
     let terminal = is_terminal();
-    scroll().flex_1().min_h(px(0.0)).child(
+    apply_scroll_edge_fade_vertical(scroll().flex_1().min_h(px(0.0))).child(
         view()
             .w_full()
             .p(if terminal { px(4.0) } else { px(24.0) })
@@ -237,8 +237,7 @@ fn recommendations_panel(
                                             ))
                                         })
                                         .child(
-                                            text(title)
-                                                .text_sm()
+                                            typo_body(text(title))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(move || theme().foreground),
                                         ),

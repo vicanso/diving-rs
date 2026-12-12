@@ -1,6 +1,8 @@
 //! Theme tokens and bundled IBM Plex font registration for `Diving Desktop`.
 
 use nsh_base::{Theme, theme, tokens_of};
+use nsh_core::GlassEffect;
+use nsh_core::element::StyleRefinement;
 use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
@@ -108,6 +110,130 @@ pub fn surface_active() -> AdaptiveColor {
 /// Elevated active pill surface for tabs and segmented controls over `muted` tracks.
 pub fn surface_elevated() -> AdaptiveColor {
     color_token("surface-elevated", |t| t.popover)
+}
+
+/// Quiet tonal sub-header surface (Metric Ribbon, File Tree column header).
+pub fn surface_subtle() -> AdaptiveColor {
+    color_token("surface-subtle", |t| t.muted)
+}
+
+/// Translucent backdrop surface for the collapsible App Sidebar.
+pub fn sidebar_glass() -> AdaptiveColor {
+    color_token("sidebar-glass", |t| t.sidebar)
+}
+
+/// Translucent backdrop surface for the 48pt Content Header Bar.
+pub fn header_glass() -> AdaptiveColor {
+    color_token("header-glass", |t| t.background)
+}
+
+/// Translucent backdrop surface for floating menus, popovers, tooltips, and toasts.
+pub fn popover_glass() -> AdaptiveColor {
+    color_token("popover-glass", |t| t.popover)
+}
+
+/// Translucent backdrop surface for floating dialogs, command palette, and preview sheets.
+pub fn sheet_glass() -> AdaptiveColor {
+    color_token("sheet-glass", |t| t.card)
+}
+
+/// Crisp top/leading specular highlight edge catching light on glass surfaces.
+pub fn specular_edge() -> AdaptiveColor {
+    color_token("specular-edge", |t| t.border)
+}
+
+/// Applies Apple-style translucent popover material (`backdrop_blur` + `backdrop_saturate` +
+/// `GlassEffect::Regular` + specular top highlight) on graphical surfaces, falling back cleanly
+/// to solid `popover` on `Idiom::Terminal`.
+pub fn frosted_popover_style(s: StyleRefinement) -> StyleRefinement {
+    if is_terminal() {
+        s.bg(move || theme().popover)
+            .border_1()
+            .border_color(move || theme().border)
+    } else {
+        s.bg(popover_glass)
+            .backdrop_blur(px(20.0))
+            .backdrop_saturate(1.8)
+            .glass_effect(GlassEffect::Regular)
+            .border_1()
+            .border_color(move || theme().border)
+            .border_t_color(specular_edge)
+    }
+}
+
+/// Applies structural sidebar translucent material (heavier/darker chrome without `GlassEffect`
+/// so interactive popovers above it maintain clear hierarchy), or solid `sidebar` in TUI.
+pub fn apply_frosted_sidebar<S: Styled>(el: S) -> S {
+    if is_terminal() {
+        el.bg(move || theme().sidebar)
+    } else {
+        el.bg(sidebar_glass)
+            .backdrop_blur(px(18.0))
+            .backdrop_saturate(1.6)
+    }
+}
+
+/// Applies structural header translucent material on graphical targets, or solid `background` in TUI.
+pub fn apply_frosted_header<S: Styled>(el: S) -> S {
+    if is_terminal() {
+        el.bg(move || theme().background)
+    } else {
+        el.bg(header_glass)
+            .backdrop_blur(px(18.0))
+            .backdrop_saturate(1.6)
+    }
+}
+
+/// Applies translucent sheet/dialog surface material (`backdrop_blur(24pt)` + optional native glass)
+/// on graphical targets, or solid `card` in TUI.
+pub fn apply_frosted_sheet_surface<S: Styled>(el: S, use_glass: bool) -> S {
+    if is_terminal() {
+        el.bg(move || theme().card)
+    } else {
+        let styled = el
+            .bg(sheet_glass)
+            .backdrop_blur(px(24.0))
+            .backdrop_saturate(1.8);
+        if use_glass {
+            styled.glass_effect(GlassEffect::Regular)
+        } else {
+            styled
+        }
+    }
+}
+
+/// Softens vertical scroll edges where list content passes under floating chrome.
+/// Never apply to an element that itself has `backdrop_blur`.
+pub fn apply_scroll_edge_fade_vertical<S: Styled>(el: S) -> S {
+    if is_terminal() {
+        el
+    } else {
+        el.mask_linear(
+            deg(180.0),
+            [
+                ColorStop::from((transparent_black(), px(0.0))),
+                ColorStop::from((black(), px(8.0))),
+                ColorStop::from((black(), percentage(0.97))),
+                ColorStop::from((transparent_black(), percentage(1.0))),
+            ],
+        )
+    }
+}
+
+/// Softens the trailing edge of a horizontally scrolling strip (such as the Metric Ribbon).
+pub fn apply_scroll_edge_fade_horizontal_end<S: Styled>(el: S) -> S {
+    if is_terminal() {
+        el
+    } else {
+        el.mask_linear(
+            deg(90.0),
+            [
+                ColorStop::from((black(), percentage(0.0))),
+                ColorStop::from((black(), percentage(0.94))),
+                ColorStop::from((transparent_black(), percentage(1.0))),
+            ],
+        )
+    }
 }
 
 /// Unchecked switch track background with crisp contrast on `background` and `card`.
@@ -310,6 +436,12 @@ mod tests {
         assert!(ignored.is_empty(), "ignored theme tokens: {ignored:?}");
         assert!(parsed.color("primary-hover").is_some());
         assert!(parsed.color("surface-elevated").is_some());
+        assert!(parsed.color("surface-subtle").is_some());
+        assert!(parsed.color("sidebar-glass").is_some());
+        assert!(parsed.color("header-glass").is_some());
+        assert!(parsed.color("popover-glass").is_some());
+        assert!(parsed.color("sheet-glass").is_some());
+        assert!(parsed.color("specular-edge").is_some());
         assert!(parsed.color("switch-track").is_some());
         assert!(parsed.color("switch-thumb").is_some());
         assert!(parsed.color("treemap-1").is_some());
@@ -436,6 +568,110 @@ mod tests {
                 contrast_ratio(fg.dark, dark_soft_on_muted) >= 4.5,
                 "dark {fg_key} on {soft_key}/muted < 4.5"
             );
+        }
+    }
+
+    #[test]
+    fn frosted_and_subtle_surface_tokens_meet_wcag_aa_contrast() {
+        let (parsed, _) = Theme::from_json_lenient(THEME_JSON).expect("valid JSON");
+        let color = |key: &str| parsed.color(key).expect(key);
+
+        let bg = color("background");
+        let card = color("card");
+        let subtle = color("surface-subtle");
+        let fg = color("foreground");
+        let muted_fg = color("muted-foreground");
+        let tertiary = color("text-tertiary");
+        let sidebar_fg = color("sidebar-foreground");
+        let popover_fg = color("popover-foreground");
+        let card_fg = color("card-foreground");
+
+        for (fg_key, text_col) in [
+            ("foreground", fg),
+            ("muted-foreground", muted_fg),
+            ("text-tertiary", tertiary),
+        ] {
+            let lr = contrast_ratio(text_col.light, subtle.light);
+            let dr = contrast_ratio(text_col.dark, subtle.dark);
+            assert!(
+                lr >= 4.5,
+                "light {fg_key} on surface-subtle contrast {lr:.2} < 4.5"
+            );
+            assert!(
+                dr >= 4.5,
+                "dark {fg_key} on surface-subtle contrast {dr:.2} < 4.5"
+            );
+        }
+
+        let sidebar_blend_l = blend_over(color("sidebar-glass").light, bg.light);
+        let sidebar_blend_d = blend_over(color("sidebar-glass").dark, bg.dark);
+        let header_blend_l = blend_over(color("header-glass").light, bg.light);
+        let header_blend_d = blend_over(color("header-glass").dark, bg.dark);
+        let popover_blend_l = blend_over(color("popover-glass").light, card.light);
+        let popover_blend_d = blend_over(color("popover-glass").dark, card.dark);
+        let sheet_blend_l = blend_over(color("sheet-glass").light, bg.light);
+        let sheet_blend_d = blend_over(color("sheet-glass").dark, bg.dark);
+
+        for (label, text_col, surf_l, surf_d) in [
+            (
+                "sidebar-foreground/sidebar-glass",
+                sidebar_fg,
+                sidebar_blend_l,
+                sidebar_blend_d,
+            ),
+            (
+                "muted-foreground/sidebar-glass",
+                muted_fg,
+                sidebar_blend_l,
+                sidebar_blend_d,
+            ),
+            (
+                "text-tertiary/sidebar-glass",
+                tertiary,
+                sidebar_blend_l,
+                sidebar_blend_d,
+            ),
+            (
+                "foreground/header-glass",
+                fg,
+                header_blend_l,
+                header_blend_d,
+            ),
+            (
+                "muted-foreground/header-glass",
+                muted_fg,
+                header_blend_l,
+                header_blend_d,
+            ),
+            (
+                "popover-foreground/popover-glass",
+                popover_fg,
+                popover_blend_l,
+                popover_blend_d,
+            ),
+            (
+                "muted-foreground/popover-glass",
+                muted_fg,
+                popover_blend_l,
+                popover_blend_d,
+            ),
+            (
+                "card-foreground/sheet-glass",
+                card_fg,
+                sheet_blend_l,
+                sheet_blend_d,
+            ),
+            (
+                "muted-foreground/sheet-glass",
+                muted_fg,
+                sheet_blend_l,
+                sheet_blend_d,
+            ),
+        ] {
+            let lr = contrast_ratio(text_col.light, surf_l);
+            let dr = contrast_ratio(text_col.dark, surf_d);
+            assert!(lr >= 4.5, "light {label} contrast {lr:.2} < 4.5");
+            assert!(dr >= 4.5, "dark {label} contrast {dr:.2} < 4.5");
         }
     }
 

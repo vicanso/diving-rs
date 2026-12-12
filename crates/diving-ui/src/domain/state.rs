@@ -72,15 +72,19 @@ use crate::domain::updater::{
     skip_version, skipped_version, sweep_installer_mounts,
 };
 use crate::i18n::{UiLang, format_user_error, t, tf};
-use crate::ui::animate_layout_fast;
 use crate::ui::is_terminal;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui::ui_confirm_destructive;
+use crate::ui::{animate_layout_fast, animate_layout_panel};
 
 const KEY_LANG: &str = "diving.lang";
 const KEY_APPEARANCE: &str = "diving.appearance";
 const KEY_SIDEBAR_WIDTH: &str = "diving.layers_pane_width";
+const KEY_PREVIEW_DRAWER_WIDTH: &str = "diving.preview_drawer_width";
 const KEY_APP_SIDEBAR_OPEN: &str = "diving.app_sidebar_open";
+pub const DEFAULT_PREVIEW_DRAWER_WIDTH: f32 = 540.0;
+pub const MIN_PREVIEW_DRAWER_WIDTH: f32 = 400.0;
+pub const MAX_PREVIEW_DRAWER_WIDTH: f32 = 900.0;
 const KEY_RECENT_IMAGES: &str = "diving.recent_images";
 const KEY_LOCAL_RUNTIME: &str = "diving.local_runtime";
 const KEY_LAYER_SORT_ORDER: &str = "diving.layer_sort_order";
@@ -332,6 +336,7 @@ pub struct AppState {
     pub selected_file_path: Signal<Option<String>>,
     pub file_tree_focused: Signal<bool>,
     pub preview_sheet_open: Signal<bool>,
+    pub preview_drawer_width: Signal<Points>,
     pub preview_request_id: Signal<u64>,
     pub preview_target: Signal<Option<PreviewTarget>>,
     pub preview_loading: Signal<bool>,
@@ -488,6 +493,11 @@ impl AppState {
             .map(|w| px(w.clamp(260.0, 480.0)))
             .unwrap_or_else(|| px(340.0));
 
+        let saved_preview_drawer = Storage::get_item(KEY_PREVIEW_DRAWER_WIDTH)
+            .and_then(|raw| raw.parse::<f32>().ok())
+            .map(|w| px(w.clamp(MIN_PREVIEW_DRAWER_WIDTH, MAX_PREVIEW_DRAWER_WIDTH)))
+            .unwrap_or_else(|| px(DEFAULT_PREVIEW_DRAWER_WIDTH));
+
         let saved_recent = Storage::get_item(KEY_RECENT_IMAGES)
             .and_then(|raw| serde_json::from_str::<Vec<RecentImageEntry>>(&raw).ok())
             .unwrap_or_default();
@@ -608,6 +618,7 @@ impl AppState {
             selected_file_path: signal(None),
             file_tree_focused: signal(false),
             preview_sheet_open: signal(false),
+            preview_drawer_width: signal(saved_preview_drawer),
             preview_request_id: signal(0),
             preview_target: signal(None),
             preview_loading: signal(false),
@@ -801,8 +812,20 @@ impl AppState {
         let _ = Storage::set_item(KEY_SIDEBAR_WIDTH, format!("{:.0}", clamped.0));
     }
 
+    /// Updates the desktop file preview drawer width (`400..=900 pt`), optionally persisting it.
+    pub fn set_preview_drawer_width(&self, width: Points, persist: bool) {
+        let clamped = px(width
+            .0
+            .clamp(MIN_PREVIEW_DRAWER_WIDTH, MAX_PREVIEW_DRAWER_WIDTH));
+        self.preview_drawer_width.set(clamped);
+        if persist {
+            let _ = Storage::set_item(KEY_PREVIEW_DRAWER_WIDTH, format!("{:.0}", clamped.0));
+        }
+    }
+
     pub fn toggle_app_sidebar(&self) {
         let next = !self.app_sidebar_open.get_untracked();
+        animate_layout_panel();
         self.app_sidebar_open.set(next);
         let wide = untracked(|| window().width) >= px(1080.0);
         if wide {

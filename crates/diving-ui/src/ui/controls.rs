@@ -13,12 +13,15 @@ use nsh_core::prelude::*;
 
 use crate::ui::button::UiSize;
 use crate::ui::icons::{IconName, ui_icon};
-use crate::ui::motion::{FAST, INSTANT, PRESS_BTN_SCALE, SOFT_SETTLE, dur, press_scale};
+use crate::ui::motion::{
+    FAST, INSTANT, PRESS_BTN_SCALE, PRESS_MS, fade_dur, press_scale, tactile_spring,
+};
 use crate::ui::overlay::popup_surface;
 use crate::ui::theme::{
-    border_strong, is_terminal, radius_control, radius_inset, secondary_hover, surface_elevated,
-    switch_thumb, switch_track,
+    border_strong, is_terminal, radius_control, radius_inset, secondary_hover, specular_edge,
+    surface_elevated, switch_thumb, switch_track,
 };
+use crate::ui::typography::typo_micro_label;
 
 /// Option descriptor for segmented controls.
 #[derive(Clone)]
@@ -71,7 +74,7 @@ pub fn ui_checkbox(
                 .border_color(move || theme().input)
                 .bg(move || theme().card)
                 .transition_colors()
-                .duration(move || dur(INSTANT))
+                .duration(move || fade_dur(INSTANT))
                 .checked(|s| {
                     s.bg(move || theme().primary)
                         .border_color(move || theme().primary)
@@ -127,7 +130,7 @@ pub fn ui_switch(
                 .border_1()
                 .border_color(border_strong)
                 .transition_colors()
-                .duration(move || dur(FAST))
+                .duration(move || fade_dur(FAST))
                 .checked(|s| {
                     s.bg(move || theme().primary)
                         .border_color(move || theme().primary)
@@ -138,9 +141,11 @@ pub fn ui_switch(
                 .rounded_full()
                 .bg(switch_thumb)
                 .shadow_xs()
-                .transition_transform()
-                .duration(move || dur(FAST))
-                .ease_in_out()
+                .style_when(
+                    move || !reduce_motion(),
+                    |s| s.transition_transform().ease_spring(tactile_spring()),
+                )
+                .style_when(reduce_motion, |s| s.transition_none())
                 .checked(|s| s.translate_x(px(16.0)))
         })
         .child(text(label).text_sm().text_color(move || theme().foreground))
@@ -186,7 +191,7 @@ fn build_select<M>(
         .gap(size.gap())
         .rounded(move || size.radius())
         .transition_colors()
-        .duration(move || dur(INSTANT))
+        .duration(move || fade_dur(INSTANT))
         .when(bordered, |el| {
             el.bg(move || theme().card)
                 .border_1()
@@ -218,9 +223,19 @@ fn build_select<M>(
         .accessibility_label(accessibility_label.into())
         .on_change(move |next: &Option<SharedString>| on_change(next.clone()))
         .offset(px(4.0))
-        .popup_style(popup_surface)
-        .popup_starting_style(|s| s.opacity(0.0).scale(0.97).translate_y(px(-4.0)))
-        .popup_ending_style(|s| s.opacity(0.0).scale(0.97))
+        .popup_style(|s| popup_surface(s).origin_top())
+        .popup_starting_style(|s| {
+            s.opacity(0.0).style_when(
+                move || !reduce_motion(),
+                |s| s.scale(0.96).translate_y(px(-4.0)),
+            )
+        })
+        .popup_ending_style(|s| {
+            s.opacity(0.0).style_when(
+                move || !reduce_motion(),
+                |s| s.scale(0.96).translate_y(px(-4.0)),
+            )
+        })
         .item_class("focus:bg-accent selected:bg-accent selected:font-medium disabled:opacity-45")
         .item_style(|s| s.rounded(radius_inset))
         .render_item(|item: &SelectEntry| {
@@ -300,13 +315,19 @@ pub fn ui_segmented<T: Clone + PartialEq + 'static>(
         .border_1()
         .border_color(move || theme().border)
         .indicator_style(|s| {
-            s.top(px(2.0))
+            let base = s
+                .top(px(2.0))
                 .bottom(px(2.0))
                 .rounded(radius_inset)
                 .bg(surface_elevated)
                 .border_1()
                 .border_color(move || theme().border)
-                .shadow_xs()
+                .shadow_xs();
+            if is_terminal() {
+                base
+            } else {
+                base.border_t_color(specular_edge)
+            }
         })
         .children(options.into_iter().map(move |opt| {
             let value = opt.value;
@@ -326,9 +347,8 @@ pub fn ui_segmented<T: Clone + PartialEq + 'static>(
                 .rounded(radius_inset)
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                 .child(
-                    text(opt.label)
+                    typo_micro_label(text(opt.label))
                         .text_size(size.font_size())
-                        .font_weight(FontWeight::MEDIUM)
                         .text_color(move || {
                             if cur_txt.get() == val_txt {
                                 theme().foreground
@@ -369,8 +389,8 @@ pub fn ui_toggle(
         .gap(size.gap())
         .rounded(move || size.radius())
         .transition_all()
-        .duration(move || dur(FAST))
-        .ease_bezier(SOFT_SETTLE.0, SOFT_SETTLE.1, SOFT_SETTLE.2, SOFT_SETTLE.3)
+        .duration(move || fade_dur(PRESS_MS))
+        .ease_out()
         .pressed_style(|s| s.bg(move || theme().secondary))
         .hover(|s| s.bg(move || theme().accent))
         .active(|s| press_scale(s.bg(secondary_hover), PRESS_BTN_SCALE))

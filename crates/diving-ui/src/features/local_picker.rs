@@ -601,7 +601,7 @@ fn picker_body(state: AppState) -> impl IntoElement {
                                     .child(view().w(px(26.0)).flex_shrink_0()),
                             )
                             .child(
-                                virtual_list(
+                                list(
                                     move || filtered_rows.with(|r| r.len()),
                                     move |at| {
                                         let click_state = row_state.clone();
@@ -918,7 +918,7 @@ fn picker_body(state: AppState) -> impl IntoElement {
                                                                 .map(LocalContainerImage::reference)
                                                         })
                                                     {
-                                                        drop(set_clipboard(reference));
+                                                        drop(set_clipboard_text(reference));
                                                     }
                                                 },
                                             ))
@@ -1250,6 +1250,7 @@ mod tests {
                             reset_state
                                 .local_error
                                 .set(Some("docker images failed: daemon not running".to_owned()));
+                            reset_state.local_picker_open.set(true);
                         },
                     )),
             )
@@ -1280,8 +1281,13 @@ mod tests {
         app.wait_for_within("rt=Container", Duration::from_secs(3))
             .expect("runtime switched to Container from recovery button");
 
+        app.press("Cancel").expect("dismiss dialog before reset");
+        app.wait_for_gone("Local Images", Duration::from_secs(3))
+            .expect("picker dismissed");
         app.press("ResetDockerError")
             .expect("reset back to Docker error");
+        app.wait_for_within("Local Images", Duration::from_secs(3))
+            .expect("picker reopened on Docker error");
         app.wait_for_within("rt=Docker", Duration::from_secs(3))
             .expect("reset to Docker");
         app.press("Container")
@@ -1362,6 +1368,7 @@ mod tests {
                                 LocalRuntime::Container,
                                 LocalRuntime::Docker,
                             ]);
+                            reorder_state.local_picker_open.set(true);
                         },
                     )),
             )
@@ -1397,8 +1404,13 @@ mod tests {
         assert!(docker_x < podman_x);
 
         // Verify dynamic order updates cleanly: Podman -> Container -> Docker.
+        app.press("Cancel").expect("dismiss dialog before reorder");
+        app.wait_for_gone("Local Images", Duration::from_secs(3))
+            .expect("picker dismissed before reorder");
         app.press("ReorderPodmanFirst")
             .expect("reorder Podman first");
+        app.wait_for_within("alpha/small:1.0", Duration::from_secs(3))
+            .expect("picker reopened after reorder");
         app.wait_until(
             "Podman segment moved before Container",
             Duration::from_secs(2),

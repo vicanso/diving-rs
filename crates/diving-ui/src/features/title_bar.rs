@@ -12,10 +12,11 @@ use crate::features::arch_select_items;
 use crate::features::sidebar::APP_SIDEBAR_WIDTH;
 use crate::i18n::{UiLang, t, tf};
 use crate::ui::{
-    BadgeTone, ButtonVariant, IconName, SegmentOption, SelectItem, TabOption, UiSize, is_terminal,
-    radius_control, theme, ui_badge, ui_bare_input_with_ref, ui_borderless_select, ui_button,
-    ui_icon_button, ui_image_pill_button, ui_menu, ui_menu_item, ui_menu_separator,
-    ui_menu_trigger_icon_with_dot, ui_segmented, ui_tabs, ui_title_bar,
+    BadgeTone, ButtonVariant, IconName, SegmentOption, SelectItem, TabOption, UiSize,
+    apply_frosted_header, is_terminal, radius_control, theme, theme_dur, ui_badge,
+    ui_bare_input_with_ref, ui_borderless_select, ui_button, ui_icon_button, ui_image_pill_button,
+    ui_menu, ui_menu_item, ui_menu_separator, ui_menu_trigger_icon_with_dot, ui_segmented, ui_tabs,
+    ui_title_bar,
 };
 
 fn appearance_icon(appearance: Appearance) -> IconName {
@@ -291,7 +292,7 @@ pub fn content_header_bar(state: AppState) -> impl IntoElement {
         },
         move || {
             let bar_state = state.clone();
-            ui_title_bar(
+            apply_frosted_header(ui_title_bar(
                 view()
                     .flex_1()
                     .min_w(px(0.0))
@@ -329,8 +330,9 @@ pub fn content_header_bar(state: AppState) -> impl IntoElement {
                             AppRoute::Gallery => view().into_element(),
                         }
                     })),
-            )
-            .bg(move || theme().background)
+            ))
+            .transition_colors()
+            .duration(theme_dur)
             .border_b_1()
             .border_color(move || {
                 if route.get() == AppRoute::Landing {

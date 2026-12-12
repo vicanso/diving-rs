@@ -6,9 +6,11 @@ use crate::domain::{AppRoute, AppState, RecentImageEntry, ServerInfo, UpdatePhas
 use crate::features::title_bar::more_actions_menu;
 use crate::i18n::{UiLang, app_version_badge, t, tf};
 use crate::ui::{
-    ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, radius_inset, text_tertiary,
-    theme, ui_button, ui_context_menu, ui_destructive_menu_item, ui_icon, ui_icon_button,
-    ui_progress_bar, ui_recent_item, ui_segmented, ui_sidebar_item, ui_spinner, ui_title_bar,
+    ButtonVariant, IconName, SegmentOption, UiSize, apply_frosted_sidebar,
+    apply_scroll_edge_fade_vertical, font_mono_family, is_terminal, radius_inset, text_tertiary,
+    theme, theme_dur, typo_section_label, ui_button, ui_context_menu, ui_destructive_menu_item,
+    ui_icon, ui_icon_button, ui_progress_bar, ui_recent_item, ui_segmented, ui_sidebar_item,
+    ui_spinner, ui_title_bar,
 };
 
 fn appearance_icon(appearance: Appearance) -> IconName {
@@ -24,18 +26,21 @@ pub const APP_SIDEBAR_WIDTH: f32 = 208.0;
 
 /// Renders the full-height collapsible left desktop sidebar under macOS traffic lights.
 pub fn app_sidebar(state: AppState) -> impl IntoElement {
-    view()
-        .w(px(APP_SIDEBAR_WIDTH))
-        .h_full()
-        .flex_shrink_0()
-        .flex_col()
-        .bg(move || theme().sidebar)
-        .border_r_1()
-        .border_color(move || theme().sidebar_border)
-        .child(sidebar_top_drag_bar(state.clone()))
-        .child(sidebar_workbench_nav(state.clone()))
-        .child(sidebar_recent_list(state.clone()))
-        .child(sidebar_footer(state))
+    let terminal = is_terminal();
+    apply_frosted_sidebar(
+        view()
+            .w(px(APP_SIDEBAR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex_col()
+            .border_r_1()
+            .border_color(move || theme().sidebar_border)
+            .when(!terminal, |v| v.transition_colors().duration(theme_dur)),
+    )
+    .child(sidebar_top_drag_bar(state.clone()))
+    .child(sidebar_workbench_nav(state.clone()))
+    .child(sidebar_recent_list(state.clone()))
+    .child(sidebar_footer(state))
 }
 
 fn sidebar_top_drag_bar(state: AppState) -> impl IntoElement {
@@ -85,12 +90,9 @@ fn sidebar_top_drag_bar(state: AppState) -> impl IntoElement {
 }
 
 fn section_heading(label: impl IntoReactive<SharedString>) -> impl IntoElement {
-    text(label)
+    typo_section_label(text(label))
         .px_2()
         .pb_1()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .letter_spacing(px(0.3))
         .text_color(move || theme().muted_foreground)
 }
 
@@ -287,9 +289,10 @@ fn sidebar_recent_list(state: AppState) -> impl IntoElement {
                 )),
         )
         .child(
-            scroll().flex_1().min_h(px(0.0)).child(
+            apply_scroll_edge_fade_vertical(scroll().flex_1().min_h(px(0.0))).child(
                 view()
                     .px_2p5()
+                    .pt_1()
                     .pb_2()
                     .flex_col()
                     .gap_0p5()

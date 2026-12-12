@@ -109,7 +109,7 @@ pub fn ui_code_snippet(
                     if payload.trim().is_empty() {
                         return;
                     }
-                    drop(set_clipboard(payload));
+                    drop(set_clipboard_text(payload));
                     let next_seq = copy_seq.get_untracked().wrapping_add(1);
                     copy_seq.set(next_seq);
                     copied.set(true);

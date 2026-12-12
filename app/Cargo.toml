@@ -21,24 +21,24 @@ required-features = ["standalone-bin"]
 
 [dependencies]
 diving-ui = { path = "../crates/diving-ui" }
-nsh-base = "0.8.1"
-nsh-core = "0.8.1"
+nsh-base = "0.9.0"
+nsh-core = "0.9.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = { version = "0.11", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.8.1", default-features = false, features = ["editor", "highlight", "svg", "net"], optional = true }
+nsh-platform-linux = { version = "0.9.0", default-features = false, features = ["editor", "highlight", "svg", "net", "webp"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.8.1", default-features = false, features = ["editor", "highlight", "svg"], optional = true }
+nsh-platform-macos = { version = "0.9.0", default-features = false, features = ["editor", "highlight", "svg"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.8.1", default-features = false, features = ["editor", "highlight", "svg", "net"], optional = true }
+nsh-platform-windows = { version = "0.9.0", default-features = false, features = ["editor", "highlight", "svg", "net", "webp"], optional = true }
 
 [dev-dependencies]
-nsh-engine = { version = "0.8.1", default-features = false }
-nsh-testing = { version = "0.8.1", default-features = false }
+nsh-engine = { version = "0.9.0", default-features = false }
+nsh-testing = { version = "0.9.0", default-features = false }
 tar = { version = "0.4.46", default-features = false }
 tempfile = "3.27.0"
 

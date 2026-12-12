@@ -11,9 +11,9 @@ use crate::domain::{
 };
 use crate::i18n::t;
 use crate::ui::{
-    ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, is_terminal, text_tertiary,
-    theme, ui_button, ui_context_menu, ui_empty_state, ui_menu_item, ui_opcode_pill, ui_segmented,
-    ui_selectable_row_button, ui_size_bar, ui_tooltip,
+    ButtonVariant, IconName, SegmentOption, UiSize, is_terminal, text_tertiary, theme,
+    typo_mono_data, typo_section_label, ui_button, ui_context_menu, ui_empty_state, ui_menu_item,
+    ui_opcode_pill, ui_segmented, ui_selectable_row_button, ui_size_bar, ui_tooltip,
 };
 
 /// Renders the master `LayerTimeline` sidebar panel.
@@ -66,10 +66,8 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                         .justify_between()
                         .gap_1p5()
                         .child(
-                            text(move || t(lang.get(), "layers.title"))
+                            typo_section_label(text(move || t(lang.get(), "layers.title")))
                                 .role(AccessibilityRole::Header)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme().foreground),
                         )
                         .child(
@@ -78,7 +76,7 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                                 .items_center()
                                 .gap_1p5()
                                 .child(
-                                    text(move || {
+                                    typo_mono_data(text(move || {
                                         let visible = filtered_entries.get().len();
                                         if terminal {
                                             format!("{visible}/{layer_count}")
@@ -88,11 +86,8 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                                                 format_bytes(total_compressed)
                                             )
                                         }
-                                    })
+                                    }))
                                     .number_of_lines(1)
-                                    .text_xs()
-                                    .font_family(font_mono_family())
-                                    .tabular_nums()
                                     .text_color(move || theme().muted_foreground),
                                 )
                                 .child(
@@ -188,23 +183,17 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                             .overflow_hidden()
                             .bg(move || theme().background)
                             .child(
-                                text(format!("{:02}", orig_idx + 1))
+                                typo_mono_data(text(format!("{:02}", orig_idx + 1)))
                                     .w(px(20.0))
                                     .flex_shrink_0()
-                                    .text_xs()
-                                    .font_family(font_mono_family())
-                                    .tabular_nums()
                                     .text_right()
                                     .text_color(move || theme().muted_foreground),
                             )
                             .child(ui_opcode_pill(opcode))
                             .child(
-                                text(size_label)
+                                typo_mono_data(text(size_label))
                                     .w(px(66.0))
                                     .flex_shrink_0()
-                                    .text_xs()
-                                    .font_family(font_mono_family())
-                                    .tabular_nums()
                                     .number_of_lines(1)
                                     .text_right()
                                     .text_color(move || {
@@ -235,7 +224,7 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                                     None,
                                     false,
                                     move || {
-                                        drop(set_clipboard(cmd_for_copy.clone()));
+                                        drop(set_clipboard_text(cmd_for_copy.clone()));
                                     },
                                 ))
                                 .child(ui_menu_item(
@@ -247,7 +236,7 @@ pub fn layer_timeline_panel(state: AppState, res: Arc<DockerAnalyzeResult>) -> i
                                     digest_empty,
                                     move || {
                                         if !digest_for_copy.is_empty() {
-                                            drop(set_clipboard(digest_for_copy.clone()));
+                                            drop(set_clipboard_text(digest_for_copy.clone()));
                                         }
                                     },
                                 ))

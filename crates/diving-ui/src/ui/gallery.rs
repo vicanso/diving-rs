@@ -5,9 +5,12 @@ use nsh_core::prelude::*;
 use crate::domain::FileKind;
 use crate::ui::{
     Axis, BadgeTone, BannerTone, ButtonVariant, FileOpKind, IconName, LayerOpcodeKind,
-    SegmentOption, SelectItem, TabOption, UiSize, font_mono_family, register_fonts, theme,
-    ui_badge, ui_banner, ui_button, ui_checkbox, ui_code_viewer, ui_context_menu, ui_dialog,
-    ui_diff_viewer, ui_empty_state, ui_field, ui_file_icon, ui_icon, ui_icon_button, ui_input,
+    SegmentOption, SelectItem, TabOption, UiSize, apply_frosted_header,
+    apply_frosted_sheet_surface, apply_frosted_sidebar, font_mono_family, header_glass,
+    popover_glass, register_fonts, sheet_glass, sidebar_glass, surface_subtle, theme, typo_body,
+    typo_display, typo_heading, typo_micro_label, typo_mono_data, typo_section_label, ui_badge,
+    ui_banner, ui_button, ui_checkbox, ui_code_viewer, ui_context_menu, ui_dialog, ui_diff_viewer,
+    ui_empty_state, ui_field, ui_file_icon, ui_icon, ui_icon_button, ui_input, ui_inspector_drawer,
     ui_link, ui_menu, ui_menu_item, ui_menu_separator, ui_menu_trigger_icon, ui_opcode_pill,
     ui_panel, ui_password_input, ui_popover, ui_progress_bar, ui_resizable_split, ui_search_input,
     ui_segmented, ui_select, ui_separator, ui_sheet, ui_size_bar, ui_skeleton, ui_status_badge,
@@ -79,6 +82,8 @@ pub fn UiGallery() -> impl IntoElement {
     let clicks = signal(0_u32);
     let dialog_open = signal(false);
     let sheet_open = signal(false);
+    let drawer_open = signal(false);
+    let drawer_width = signal(px(540.0));
 
     let image_ref = signal(String::from("redis:7-alpine"));
     let search_query = signal(String::new());
@@ -103,35 +108,70 @@ pub fn UiGallery() -> impl IntoElement {
             theme_choice,
             dialog_open,
             sheet_open,
+            drawer_open,
         ))
         .child(
-            scroll().flex_1().child(
-                view()
-                    .w_full()
-                    .items_center()
-                    .child(
+            view()
+                .relative()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex_col()
+                .child(
+                    scroll().flex_1().child(
                         view()
                             .w_full()
-                            .max_w(px(1160.0))
-                            .p_6()
-                            .gap_6()
-                            .child(buttons_section(clicks))
-                            .child(inputs_section(
-                                image_ref,
-                                search_query,
-                                mirror_error_input,
-                                registry_secret,
-                                verify_dup,
-                                follow_symlinks,
-                                selected_arch,
-                                filter_mode,
-                                compact_mode,
-                                wrap_lines,
-                            ))
-                            .child(data_section(active_tab))
-                            .child(code_section(split_left)),
+                            .items_center()
+                            .child(
+                                view()
+                                    .w_full()
+                                    .max_w(px(1160.0))
+                                    .p_6()
+                                    .gap_6()
+                                    .child(buttons_section(clicks))
+                                    .child(inputs_section(
+                                        image_ref,
+                                        search_query,
+                                        mirror_error_input,
+                                        registry_secret,
+                                        verify_dup,
+                                        follow_symlinks,
+                                        selected_arch,
+                                        filter_mode,
+                                        compact_mode,
+                                        wrap_lines,
+                                    ))
+                                    .child(data_section(active_tab))
+                                    .child(code_section(split_left))
+                                    .child(apple_design_section(drawer_open)),
+                            ),
                     ),
-            ),
+                )
+                .child(ui_inspector_drawer(
+                    drawer_open,
+                    "File Preview Drawer",
+                    drawer_width,
+                    move |next, _| drawer_width.set(next),
+                    move || {
+                        view()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                typo_body(text(
+                                    "Parallel frosted right-edge drawer (540pt default, 400..=900pt resizable).",
+                                ))
+                                .text_color(move || theme().muted_foreground),
+                            )
+                            .child(ui_code_viewer(
+                                Some(SharedString::from(SAMPLE_DOCKERFILE)),
+                                Some(SharedString::from("Dockerfile")),
+                                true,
+                                "Drawer Dockerfile snippet",
+                            ))
+                            .into_element()
+                    },
+                )),
         )
         .child(ui_dialog(
             dialog_open,
@@ -207,8 +247,9 @@ fn gallery_title_bar(
     theme_choice: Signal<ThemeChoice>,
     dialog_open: Signal<bool>,
     sheet_open: Signal<bool>,
+    drawer_open: Signal<bool>,
 ) -> impl IntoElement {
-    ui_title_bar(
+    apply_frosted_header(ui_title_bar(
         view()
             .flex_1()
             .min_w_0()
@@ -270,6 +311,15 @@ fn gallery_title_bar(
                         false,
                         move || sheet_open.set(true),
                     ))
+                    .child(ui_button(
+                        "Open Drawer…",
+                        ButtonVariant::Outline,
+                        UiSize::Sm,
+                        None,
+                        false,
+                        false,
+                        move || drawer_open.set(true),
+                    ))
                     .child(
                         ui_menu(ui_menu_trigger_icon(
                             IconName::More,
@@ -293,11 +343,17 @@ fn gallery_title_bar(
                             None,
                             false,
                             move || sheet_open.set(true),
+                        ))
+                        .child(ui_menu_item(
+                            "Open Drawer…",
+                            Some(IconName::Layers),
+                            None,
+                            false,
+                            move || drawer_open.set(true),
                         )),
                     ),
             ),
-    )
-    .bg(move || theme().card)
+    ))
     .border_b_1()
     .border_color(move || theme().border)
 }
@@ -942,5 +998,162 @@ fn code_section(split_left: Signal<Points>) -> impl IntoElement {
                 Some(SharedString::from("Dockerfile")),
                 true,
             ))),
+    )
+}
+
+fn material_swatch<F>(name: &'static str, role: &'static str, swatch_bg: F) -> impl IntoElement
+where
+    F: Fn() -> AdaptiveColor + 'static,
+{
+    view()
+        .flex_1()
+        .min_w(px(170.0))
+        .p_3()
+        .gap_2()
+        .rounded_md()
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().background)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    view()
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .bg(swatch_bg),
+                )
+                .child(typo_micro_label(text(name)).text_color(move || theme().foreground)),
+        )
+        .child(typo_micro_label(text(role)).text_color(move || theme().muted_foreground))
+}
+
+fn apple_design_section(drawer_open: Signal<bool>) -> impl IntoElement {
+    ui_panel(
+        Some("5. Optical Typography & Translucent Materials".into()),
+        Some(
+            ui_button(
+                "Open Inspector Drawer…",
+                ButtonVariant::Primary,
+                UiSize::Sm,
+                Some(IconName::Eye),
+                false,
+                false,
+                move || drawer_open.set(true),
+            )
+            .into_element(),
+        ),
+        view()
+            .flex_col()
+            .gap_4()
+            .child(
+                view()
+                    .p_3()
+                    .gap_2()
+                    .rounded_md()
+                    .bg(surface_subtle)
+                    .child(
+                        typo_section_label(text("OPTICAL TYPOGRAPHY SCALE"))
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .child(
+                        typo_display(text("Display (24pt · -0.5 tracking · 28pt leading)"))
+                            .text_color(move || theme().foreground),
+                    )
+                    .child(
+                        typo_heading(text("Heading (16pt · -0.25 tracking · 21pt leading)"))
+                            .text_color(move || theme().foreground),
+                    )
+                    .child(
+                        typo_body(text(
+                            "Body copy (14pt · 20pt leading) paired with crisp semantic hierarchy.",
+                        ))
+                        .text_color(move || theme().foreground),
+                    )
+                    .child(
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                typo_micro_label(text(
+                                    "Micro label (12pt · +0.15 tracking · 16pt leading)",
+                                ))
+                                .text_color(move || theme().muted_foreground),
+                            )
+                            .child(
+                                typo_mono_data(text("128.4 MB · sha256:9f86d081 · 0755"))
+                                    .text_color(move || theme().foreground),
+                            ),
+                    ),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(material_swatch(
+                        "surface-subtle",
+                        "Low-noise tonal separation step",
+                        surface_subtle,
+                    ))
+                    .child(apply_frosted_sidebar(
+                        view()
+                            .flex_1()
+                            .min_w(px(170.0))
+                            .p_3()
+                            .gap_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .child(material_swatch(
+                                "sidebar-glass",
+                                "Collapsible sidebar chrome",
+                                sidebar_glass,
+                            )),
+                    ))
+                    .child(apply_frosted_header(
+                        view()
+                            .flex_1()
+                            .min_w(px(170.0))
+                            .p_3()
+                            .gap_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .child(material_swatch(
+                                "header-glass",
+                                "48pt content header bar",
+                                header_glass,
+                            )),
+                    ))
+                    .child(material_swatch(
+                        "popover-glass",
+                        "Menus, popovers, tooltips & toasts",
+                        popover_glass,
+                    ))
+                    .child(apply_frosted_sheet_surface(
+                        view()
+                            .flex_1()
+                            .min_w(px(170.0))
+                            .p_3()
+                            .gap_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(move || theme().border)
+                            .child(material_swatch(
+                                "sheet-glass",
+                                "Dialogs, palette & preview drawer",
+                                sheet_glass,
+                            )),
+                        true,
+                    )),
+            ),
     )
 }

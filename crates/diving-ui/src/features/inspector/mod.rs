@@ -19,10 +19,11 @@ use crate::features::title_bar::inspector_tabs_control;
 use crate::features::{active_failed_analyze_image, registry_auth_fix_button};
 use crate::i18n::{UiLang, format_user_error, localize_risk_tag, t, tf};
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, UiSize, danger,
-    font_mono_family, is_terminal, success, text_tertiary, theme, ui_badge, ui_banner, ui_button,
-    ui_empty_state, ui_icon, ui_popover_controlled, ui_resizable_split, ui_segmented, ui_separator,
-    warning,
+    BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, UiSize,
+    apply_scroll_edge_fade_horizontal_end, danger, font_mono_family, is_terminal, success,
+    surface_subtle, text_tertiary, theme, typo_micro_label, typo_mono_data, ui_badge, ui_banner,
+    ui_button, ui_empty_state, ui_icon, ui_popover_controlled, ui_resizable_split, ui_segmented,
+    ui_separator, warning,
 };
 
 /// Renders the full Inspector view once an analysis result is present.
@@ -388,12 +389,17 @@ fn metric_ribbon(
         .justify_between()
         .gap(if terminal { px(8.0) } else { px(12.0) })
         .px(if terminal { px(8.0) } else { px(16.0) })
-        .bg(move || theme().background)
+        .bg(move || {
+            if terminal {
+                theme().background
+            } else {
+                surface_subtle()
+            }
+        })
         .border_b_1()
         .border_color(move || theme().border)
         .child(
-            scroll()
-                .horizontal()
+            apply_scroll_edge_fade_horizontal_end(scroll().horizontal())
                 .flex_1()
                 .min_w(px(0.0))
                 .h_full()
@@ -618,8 +624,8 @@ fn metric_pair(
         .gap_1p5()
         .flex_shrink_0()
         .child(
-            text(label)
-                .text_xs()
+            typo_micro_label(text(label))
+                .font_weight(FontWeight::NORMAL)
                 .text_color(move || theme().muted_foreground),
         )
         .child(value)
@@ -631,11 +637,8 @@ fn metric_mono_pair(
 ) -> impl IntoElement {
     metric_pair(
         label,
-        text(value)
-            .text_xs()
-            .font_family(font_mono_family())
+        typo_mono_data(text(value))
             .font_weight(FontWeight::MEDIUM)
-            .tabular_nums()
             .text_color(move || theme().foreground),
     )
 }

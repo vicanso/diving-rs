@@ -20,11 +20,12 @@ use crate::i18n::{
     strip_inline_markdown, t, tf,
 };
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, IconName, SelectItem, TabOption, UiSize, diverge_down,
-    diverge_up, font_mono_family, info, radius_control, radius_inset, surface_active, theme,
-    ui_badge, ui_banner, ui_button, ui_checkbox, ui_dialog, ui_empty_state, ui_field, ui_input,
-    ui_opcode_pill, ui_panel, ui_panel_titled, ui_select, ui_separator, ui_skeleton, ui_spinner,
-    ui_table, ui_table_body, ui_table_cell, ui_table_head, ui_table_header, ui_table_row, ui_tabs,
+    BadgeTone, BannerTone, ButtonVariant, IconName, SelectItem, TabOption, UiSize,
+    apply_scroll_edge_fade_vertical, diverge_down, diverge_up, font_mono_family, info,
+    radius_control, radius_inset, surface_active, theme, typo_micro_label, ui_badge, ui_banner,
+    ui_button, ui_checkbox, ui_dialog, ui_empty_state, ui_field, ui_input, ui_opcode_pill,
+    ui_panel, ui_panel_titled, ui_select, ui_separator, ui_skeleton, ui_spinner, ui_table,
+    ui_table_body, ui_table_cell, ui_table_head, ui_table_header, ui_table_row, ui_tabs,
     ui_tooltip,
 };
 
@@ -490,7 +491,7 @@ fn skip_reason_key(reason: BaseLayerSkipReason) -> &'static str {
 }
 
 fn render_diff_report(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement {
-    scroll().flex_1().child(
+    apply_scroll_edge_fade_vertical(scroll().flex_1()).child(
         view()
             .w_full()
             .p_5()
@@ -655,26 +656,20 @@ fn summary_card(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement {
                             .py_1()
                             .child(view().flex_1())
                             .child(
-                                text(move || t(lang.get(), "diff.base_label"))
+                                typo_micro_label(text(move || t(lang.get(), "diff.base_label")))
                                     .w(px(120.0))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .text_right()
                                     .text_color(move || theme().muted_foreground),
                             )
                             .child(
-                                text(move || t(lang.get(), "diff.target_label"))
+                                typo_micro_label(text(move || t(lang.get(), "diff.target_label")))
                                     .w(px(120.0))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .text_right()
                                     .text_color(move || theme().muted_foreground),
                             )
                             .child(
-                                text(move || t(lang.get(), "diff.metric_delta"))
+                                typo_micro_label(text(move || t(lang.get(), "diff.metric_delta")))
                                     .w(px(120.0))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .text_right()
                                     .text_color(move || theme().muted_foreground),
                             ),
@@ -1587,7 +1582,7 @@ fn file_changes_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement
                             px(h_pt)
                         })
                         .child(
-                            virtual_list(
+                            list(
                                 move || bucket_data.with(|(_, _, files)| files.len()),
                                 move |at| {
                                     let click_state = row_copy_state.clone();
@@ -1885,7 +1880,7 @@ fn activate_diff_file_row(
 
 fn copy_diff_path(state: &AppState, path: &str) {
     let full = format!("/{path}");
-    drop(set_clipboard(full.clone()));
+    drop(set_clipboard_text(full.clone()));
     let copied = t(state.lang.get_untracked(), "common.copied");
     state.show_status_notice(format!("{copied}: {full}"));
 }

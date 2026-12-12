@@ -40,12 +40,13 @@ use crate::i18n::{t, tf};
 pub use crate::ui::UiGallery;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui::app_tokens;
+use crate::ui::motion::REDUCED_FADE_MS;
 #[cfg(debug_assertions)]
 use crate::ui::ui_gallery;
 use crate::ui::{
     Anchor, BannerTone, ButtonVariant, IconName, ToastManager, ToastMotion, ToastOptions,
     ToastStackState, ToastTransitionStatus, UiSize, font_mono_family, is_terminal, register_fonts,
-    theme, ui_banner, ui_button, ui_progress_bar, ui_toast, ui_toast_stack,
+    theme, theme_dur, ui_banner, ui_button, ui_progress_bar, ui_toast, ui_toast_stack,
 };
 
 /// The application's root component.
@@ -101,12 +102,14 @@ fn app_shell(state: AppState) -> impl IntoElement {
     let drop_state = state.clone();
     let notice_state = state.clone();
 
+    let terminal = is_terminal();
     view()
         .relative()
         .flex_1()
         .flex_row()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
+        .when(!terminal, |v| v.transition_colors().duration(theme_dur))
         .on_file_drop(move |ev: &FileDropEvent| {
             if let Some(first) = ev.uris.first() {
                 drop_state.handle_dropped_uri(first);
@@ -123,6 +126,7 @@ fn app_shell(state: AppState) -> impl IntoElement {
                 .min_h(px(0.0))
                 .flex_col()
                 .bg(move || theme().background)
+                .when(!terminal, |v| v.transition_colors().duration(theme_dur))
                 .child(content_header_bar(state.clone()))
                 .child(when(
                     move || config_state.config_warning.get().is_some(),
@@ -468,8 +472,9 @@ fn floating_status_toast_stack(state: AppState) -> impl IntoElement {
 
     let mut motion = ToastMotion::sonner();
     if reduce_motion() {
-        motion.duration = Duration::ZERO;
-        motion.exit_duration = Duration::ZERO;
+        let reduced = Duration::from_millis(REDUCED_FADE_MS as u64);
+        motion.duration = reduced;
+        motion.exit_duration = reduced;
     }
 
     let manager = stored(ToastManager::<u64, NoticeToast>::new(motion));
@@ -1482,11 +1487,11 @@ mod tests {
         app.set_viewport(Size::new(Points(1280.0), Points(820.0)))
             .expect("set viewport");
 
-        // 1. Open and close Local Images picker dialog.
+        // 1. Open and close Local Images picker dialog via its Cancel button.
         app.press("OpenPicker").expect("open picker");
         app.wait_for_within("Local Images", Duration::from_secs(3))
             .expect("picker rendered");
-        app.press("ClosePicker").expect("close picker");
+        app.press("Cancel").expect("close picker");
         app.wait_for_gone("Local Images", Duration::from_secs(3))
             .expect("picker unmounted");
 

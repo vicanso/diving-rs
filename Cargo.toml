@@ -50,9 +50,9 @@ memchr = "2.8.3"
 mime = "0.3.18"
 mimalloc = { version = "0.1.52", default-features = false }
 nanoid = "0.5.0"
-nsh-base = "0.8.1"
-nsh-core = "0.8.1"
-nsh-platform-tui = { version = "0.8.1", default-features = false }
+nsh-base = "0.9.0"
+nsh-core = "0.9.0"
+nsh-platform-tui = { version = "0.9.0", default-features = false }
 num_cpus = "1.17.0"
 ratatui-core = { version = "0.1.2", features = ["std", "layout-cache", "underline-color"] }
 ratatui-crossterm = "0.1.2"

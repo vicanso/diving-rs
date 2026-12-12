@@ -12,10 +12,10 @@ use crate::domain::{
 use crate::i18n::{format_user_error, t, tf};
 use crate::status_notice_banner;
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, UiSize, file_kind_icon, theme,
-    ui_archive_viewer, ui_badge, ui_banner, ui_button, ui_code_viewer, ui_empty_state,
-    ui_hex_viewer, ui_image_stage, ui_segmented, ui_separator, ui_sheet, ui_skeleton,
-    ui_structured_viewer, ui_switch, ui_toolbar,
+    BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, UiSize, file_kind_icon,
+    is_terminal, theme, ui_archive_viewer, ui_badge, ui_banner, ui_bottom_sheet, ui_button,
+    ui_code_viewer, ui_empty_state, ui_hex_viewer, ui_image_stage, ui_inspector_drawer,
+    ui_segmented, ui_separator, ui_sheet, ui_skeleton, ui_structured_viewer, ui_switch, ui_toolbar,
 };
 
 fn save_as_disabled(state: &AppState) -> bool {
@@ -167,21 +167,50 @@ fn hex_view_panel(
         .into_element()
 }
 
-/// Mounts the right-sliding inspection drawer bound to `state.preview_sheet_open`.
+/// Mounts the File Preview inspection surface bound to `state.preview_sheet_open`:
+/// - `Idiom::Terminal`: modal side sheet
+/// - Narrow viewport (`< 768pt`): swipe-to-dismiss bottom sheet with grabber
+/// - Desktop (`>= 768pt`): non-blocking parallel frosted drawer with 1:1 left-edge resize
 pub fn file_preview_sheet(state: AppState) -> impl IntoElement {
-    let sheet_state = state.clone();
     let lang = state.lang;
+    let title_state = state.clone();
     let title = move || -> SharedString {
-        state
+        title_state
             .preview_target
             .get()
             .map(|target| SharedString::from(target.path))
             .unwrap_or_else(|| SharedString::from(t(lang.get(), "sheet.title_default")))
     };
 
-    ui_sheet(state.preview_sheet_open, title, px(700.0), move || {
-        sheet_body(sheet_state.clone()).into_element()
+    if is_terminal() {
+        let sheet_state = state.clone();
+        return ui_sheet(state.preview_sheet_open, title, px(700.0), move || {
+            sheet_body(sheet_state.clone()).into_element()
+        })
+        .into_element();
+    }
+
+    let narrow_sheet = computed(move || window().width < px(768.0));
+    dynamic(move || {
+        let body_state = state.clone();
+        let resize_state = state.clone();
+        if narrow_sheet.get() {
+            ui_bottom_sheet(state.preview_sheet_open, title, move || {
+                sheet_body(body_state.clone()).into_element()
+            })
+            .into_element()
+        } else {
+            ui_inspector_drawer(
+                state.preview_sheet_open,
+                title,
+                state.preview_drawer_width,
+                move |w, persist| resize_state.set_preview_drawer_width(w, persist),
+                move || sheet_body(body_state.clone()).into_element(),
+            )
+            .into_element()
+        }
     })
+    .into_element()
 }
 
 fn sheet_body(state: AppState) -> impl IntoElement {
@@ -303,7 +332,7 @@ fn sheet_body(state: AppState) -> impl IntoElement {
                                         raw_svg_source.get_untracked(),
                                     );
                                     if let Some(body) = payload {
-                                        drop(set_clipboard(body));
+                                        drop(set_clipboard_text(body));
                                         let next_seq = copy_seq.get_untracked().wrapping_add(1);
                                         copy_seq.set(next_seq);
                                         copied.set(true);
@@ -1474,7 +1503,9 @@ mod tests {
         app.press("View raw data")
             .expect("switch minified JS to raw data");
         app.wait_until("raw JS line", Duration::from_secs(2), |s| {
-            screen_contains(s, "const run=(x)=>{const z=x*2;return z};")
+            s.texts()
+                .concat()
+                .contains("const run=(x)=>{const z=x*2;return z};")
         })
         .expect("raw minified JS visible");
         app.press("Copy").expect("copy raw JS");
@@ -1514,5 +1545,158 @@ mod tests {
             screen_contains(s, "1f 8b 08")
         })
         .expect("archive hex dump visible");
+    }
+
+    #[component]
+    fn DrawerArchitectureHarness() -> impl IntoElement {
+        let state = test_state();
+        state.preview_target.set(Some(PreviewTarget {
+            image_ref: "demo:latest".into(),
+            layer_index: 0,
+            layer_digest: "sha256:0000".into(),
+            media_type: "text/plain".into(),
+            path: "app/index.js".into(),
+            size: 170,
+            mode: "-rw-r--r--".into(),
+            uid: 0,
+            gid: 0,
+        }));
+        provide_context(state.clone());
+        let clicks = signal(0usize);
+        let width_state = state.clone();
+        let resize_low = state.clone();
+        let resize_high = state.clone();
+        let resize_valid = state.clone();
+
+        view()
+            .flex_1()
+            .flex_row()
+            .bg(move || theme().background)
+            .child(
+                view()
+                    .flex_1()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .p_4()
+                    .child(ui_button(
+                        "Bump workspace",
+                        ButtonVariant::Outline,
+                        UiSize::Md,
+                        None,
+                        false,
+                        false,
+                        move || clicks.update(|n| *n += 1),
+                    ))
+                    .child(ui_button(
+                        "Resize 300",
+                        ButtonVariant::Outline,
+                        UiSize::Sm,
+                        None,
+                        false,
+                        false,
+                        move || resize_low.set_preview_drawer_width(Points(300.0), false),
+                    ))
+                    .child(ui_button(
+                        "Resize 1200",
+                        ButtonVariant::Outline,
+                        UiSize::Sm,
+                        None,
+                        false,
+                        false,
+                        move || resize_high.set_preview_drawer_width(Points(1200.0), false),
+                    ))
+                    .child(ui_button(
+                        "Resize 640",
+                        ButtonVariant::Outline,
+                        UiSize::Sm,
+                        None,
+                        false,
+                        false,
+                        move || resize_valid.set_preview_drawer_width(Points(640.0), false),
+                    ))
+                    .child(dynamic(move || {
+                        format!("Workspace clicks: {}", clicks.get())
+                    }))
+                    .child(dynamic(move || {
+                        format!(
+                            "Drawer width: {:.0}",
+                            width_state.preview_drawer_width.get().0
+                        )
+                    })),
+            )
+            .child(file_preview_sheet(state))
+    }
+
+    #[test]
+    fn desktop_parallel_drawer_allows_sibling_interaction_resizes_and_closes() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(1280.0), Points(820.0)),
+            ..EngineConfig::new(windowed_root::<DrawerArchitectureHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start desktop parallel drawer harness");
+
+        app.wait_for_within("app/index.js", Duration::from_secs(2))
+            .expect("desktop preview drawer opened");
+        assert!(app.shows("Drawer width: 540"));
+        assert!(
+            app.screen()
+                .accessibility_state("role:button[Close sheet]")
+                .is_ok()
+        );
+        assert!(
+            app.screen()
+                .accessibility_state("role:adjustable[Resize file preview panel]")
+                .is_ok()
+        );
+
+        // Non-blocking right drawer leaves sibling workspace controls directly interactive.
+        app.press("Bump workspace")
+            .expect("click workspace button while drawer is open");
+        app.wait_for_within("Workspace clicks: 1", Duration::from_secs(2))
+            .expect("sibling workspace reacted while drawer remained open");
+
+        app.press("Resize 300")
+            .expect("clamp drawer width below minimum");
+        app.wait_for_within("Drawer width: 400", Duration::from_secs(2))
+            .expect("drawer width clamped to 400pt");
+
+        app.press("Resize 1200")
+            .expect("clamp drawer width above maximum");
+        app.wait_for_within("Drawer width: 900", Duration::from_secs(2))
+            .expect("drawer width clamped to 900pt");
+
+        app.press("Resize 640").expect("set valid drawer width");
+        app.wait_for_within("Drawer width: 640", Duration::from_secs(2))
+            .expect("drawer width updated to 640pt");
+
+        app.press("Close sheet").expect("close preview drawer");
+        app.wait_for_gone("app/index.js", Duration::from_secs(2))
+            .expect("desktop preview drawer closed cleanly");
+    }
+
+    #[test]
+    fn narrow_viewport_uses_bottom_sheet_and_closes() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(640.0), Points(820.0)),
+            ..EngineConfig::new(windowed_root::<DrawerArchitectureHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start narrow bottom-sheet harness");
+
+        app.wait_for_within("app/index.js", Duration::from_secs(2))
+            .expect("narrow bottom sheet opened");
+        app.press("Close sheet").expect("close narrow bottom sheet");
+        app.wait_for_gone("app/index.js", Duration::from_secs(2))
+            .expect("narrow bottom sheet closed cleanly");
     }
 }
