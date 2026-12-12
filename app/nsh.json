@@ -1,7 +1,7 @@
 {
   "name": "Diving",
   "id": "io.github.vicanso.diving",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "build": 1,
   "icon": "assets/icon.png",
   "theme": "theme.json",

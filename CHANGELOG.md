@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.14.0](https://github.com/vicanso/diving-rs/compare/v0.13.0...v0.14.0) (2026-12-12)
+
+### Features
+
+- **ui,app**: refine UI with Apple Design materials and motion, and upgrade NSH to 0.9.0 ([2c2cab9](https://github.com/vicanso/diving-rs/commit/2c2cab9b6973b0a56d96728e0d2f84baa21cd7a2))
+- **ui,app**: upgrade NSH to 0.8.1, adopt built-in components, and update dependencies ([d4c937a](https://github.com/vicanso/diving-rs/commit/d4c937ab30f864f3a01613b67cc7e0d420e00a49))
+- **tui**: replace ratatui TUI with shared NSH diving-ui ([2e5b974](https://github.com/vicanso/diving-rs/commit/2e5b9749aae26383a418f89b79e93671bccad80c))
+- **web,app,model**: unify Web UI onto NSH wasm32 and retire React SPA ([e81ca01](https://github.com/vicanso/diving-rs/commit/e81ca01873c0fd45ae6b5c89bed83a1bb9957445))
+
+### Bug Fixes
+
+- **ui**: tighten command inspector max height and scroll bounds ([acbcc1f](https://github.com/vicanso/diving-rs/commit/acbcc1f5a8ecceb7e386abb68acd04f8e0d6c5a5))
+- **ui**: restrict is_writable_bundle_dest to macOS ([5ee6abf](https://github.com/vicanso/diving-rs/commit/5ee6abf744dbeb208645356889f53f22c89a24ee))
+- **ui**: import std::thread under cfg(test) in updater ([29eb1dd](https://github.com/vicanso/diving-rs/commit/29eb1ddfe98b23e8c4555c97b5945d63f46290ce))
+- **app**: bound command inspector, metric ribbon, and modal scroll heights ([2801cfc](https://github.com/vicanso/diving-rs/commit/2801cfcb8d66ad20c75b1c778f9927feeefa6a4d))
+- **app**: gate desktop platform crates behind standalone-bin feature ([ef2cc32](https://github.com/vicanso/diving-rs/commit/ef2cc321a121720116cb09fa832d017722529b0f))
+
+### Performance
+
+- **core,model,ui,web**: add binary layer/analysis caches, single-pass scanning, and hot-path optimizations ([2107090](https://github.com/vicanso/diving-rs/commit/210709007dd5266bea70b8b9d71782dbc8bebef2))
+
+### Chores & Tests
+
+- **deps,docs,cli**: update serde to 1.0.230 and clean up pre-release lint and doc warnings ([049e372](https://github.com/vicanso/diving-rs/commit/049e372331ce3a429b1056c5e5e911dcebfd5647))
+- **deps**: update blake3, brotli-decompressor, clap, lru, rmcp, and zstd ([854bdb6](https://github.com/vicanso/diving-rs/commit/854bdb69fac88a1639d4c8165156b3811f6ad54b))
+
+**Full Changelog**: https://github.com/vicanso/diving-rs/compare/v0.13.0...v0.14.0
+
 ## [v0.13.0](https://github.com/vicanso/diving-rs/compare/v0.12.3...v0.13.0) (2026-11-29)
 
 ### Features
