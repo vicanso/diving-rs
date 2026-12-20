@@ -10,10 +10,12 @@ use nsh_base::{
 use nsh_core::element::{ImageSrc, InContext};
 use nsh_core::prelude::*;
 
-use crate::domain::{ArchivePreviewMeta, StructuredPreviewMeta, format_bytes};
+use crate::domain::{ArchiveEntryPreview, ArchivePreviewMeta, StructuredPreviewMeta, format_bytes};
 use crate::ui::button::{ButtonVariant, UiSize, ui_button};
 use crate::ui::data::{
-    ui_table, ui_table_body, ui_table_cell, ui_table_head, ui_table_header, ui_table_row,
+    DataTableAlign, DataTableCell, DataTableColumnPress, DataTableRows, DataTableSelection,
+    DataTableSort, DataTableSortDirection, next_data_table_sort, ui_data_column, ui_data_table,
+    ui_table, ui_table_body, ui_table_cell, ui_table_row,
 };
 use crate::ui::icons::IconName;
 use crate::ui::theme::{
@@ -529,95 +531,102 @@ pub fn ui_archive_viewer(
     col_size: impl IntoReactive<SharedString>,
     col_path: impl IntoReactive<SharedString>,
 ) -> impl IntoElement {
-    let entries = meta.entries.clone();
-    let entry_count = entries.len();
-    ui_table("Archive entries")
+    let entries: Vec<ArchiveEntryPreview> = meta.entries.clone();
+    let col_mode = col_mode.into_reactive();
+    let col_size = col_size.into_reactive();
+    let col_path = col_path.into_reactive();
+    let sort = signal(None::<DataTableSort>);
+    let selected = signal(None::<DataTableSelection>);
+
+    let sorted_entries = computed(move || {
+        let mut list = entries.clone();
+        if let Some(active) = sort.get() {
+            match active.key.as_str() {
+                "mode" => {
+                    list.sort_by(|a, b| a.mode.cmp(&b.mode).then_with(|| a.path.cmp(&b.path)))
+                }
+                "size" => {
+                    list.sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.path.cmp(&b.path)))
+                }
+                "path" => list.sort_by(|a, b| a.path.cmp(&b.path)),
+                _ => {}
+            }
+            if active.direction == DataTableSortDirection::Descending {
+                list.reverse();
+            }
+        }
+        list
+    });
+
+    let table_rows = computed(move || {
+        sorted_entries.with(|list| {
+            DataTableRows::new(list.len())
+                .texts("mode", list.iter().map(|entry| entry.mode.as_str()))
+                .texts("size", list.iter().map(|entry| format_bytes(entry.size)))
+                .texts("path", list.iter().map(|entry| entry.path.as_str()))
+        })
+    });
+
+    let mut table = ui_data_table("Archive entries")
         .flex_1()
         .min_h(px(0.0))
-        .rounded(radius_control)
-        .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().card)
-        .overflow_hidden()
-        .child(
-            ui_table_header().child(
-                ui_table_row()
-                    .gap_3()
-                    .px_3()
-                    .py_1p5()
-                    .bg(move || theme().muted)
-                    .border_b_1()
-                    .border_color(move || theme().border)
-                    .child(
-                        ui_table_head().w(px(92.0)).flex_shrink_0().child(
-                            text(col_mode)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().muted_foreground),
-                        ),
-                    )
-                    .child(
-                        ui_table_head().w(px(76.0)).flex_shrink_0().child(
-                            text(col_size)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().muted_foreground),
-                        ),
-                    )
-                    .child(
-                        ui_table_head().flex_1().min_w(px(0.0)).child(
-                            text(col_path)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(move || theme().muted_foreground),
-                        ),
-                    ),
-            ),
-        )
-        .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(
-                    ui_table_body().children(entries.into_iter().enumerate().map(
-                        move |(idx, entry)| {
-                            let size_text = format_bytes(entry.size);
-                            ui_table_row()
-                                .items_start()
-                                .gap_3()
-                                .px_3()
-                                .py_1()
-                                .when(idx + 1 < entry_count, |row| {
-                                    row.border_b_1().border_color(move || theme().border)
-                                })
-                                .child(
-                                    ui_table_cell().w(px(92.0)).flex_shrink_0().child(
-                                        text(entry.mode)
-                                            .text_xs()
-                                            .font_family(font_mono_family())
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                                )
-                                .child(
-                                    ui_table_cell().w(px(76.0)).flex_shrink_0().child(
-                                        text(size_text)
-                                            .text_xs()
-                                            .font_family(font_mono_family())
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                                )
-                                .child(
-                                    ui_table_cell().flex_1().min_w(px(0.0)).child(
-                                        text(entry.path)
-                                            .text_xs()
-                                            .font_family(font_mono_family())
-                                            .text_color(move || theme().foreground),
-                                    ),
-                                )
-                        },
-                    )),
-                ),
-        )
+        .w_full()
+        .font_family(font_mono_family())
+        .columns(move || {
+            let mut mode_col = ui_data_column("mode", col_mode.get());
+            mode_col.width = Some(px(96.0));
+            mode_col.min_width = Some(px(72.0));
+            mode_col.sortable = true;
+
+            let mut size_col = ui_data_column("size", col_size.get());
+            size_col.width = Some(px(88.0));
+            size_col.min_width = Some(px(68.0));
+            size_col.align = DataTableAlign::End;
+            size_col.sortable = true;
+
+            let mut path_col = ui_data_column("path", col_path.get());
+            path_col.min_width = Some(px(140.0));
+            path_col.grow = Some(1.0);
+            path_col.sortable = true;
+
+            vec![mode_col, size_col, path_col]
+        })
+        .data(move || table_rows.get())
+        .sort(move || sort.get())
+        .selection(move || selected.get())
+        .on_sort_change(move |next: &Option<DataTableSort>| sort.set(next.clone()))
+        .on_column_press(move |press: &DataTableColumnPress| {
+            let key = match press.column {
+                0 => "mode",
+                1 => "size",
+                2 => "path",
+                _ => return,
+            };
+            let next = sort.with_untracked(|cur| next_data_table_sort(cur.as_ref(), key));
+            sort.set(next);
+        })
+        .on_selection_change(move |next: &Option<DataTableSelection>| selected.set(*next))
+        .render_cell(move |cell: &DataTableCell| {
+            let is_path = cell.key.as_str() == "path";
+            let is_size = cell.key.as_str() == "size";
+            text(cell.text.clone())
+                .w_full()
+                .text_xs()
+                .font_family(font_mono_family())
+                .number_of_lines(1)
+                .when(is_size, |t| t.tabular_nums().text_right())
+                .text_color(move || {
+                    if is_path {
+                        theme().foreground
+                    } else {
+                        theme().muted_foreground
+                    }
+                })
+        });
+    if is_terminal() {
+        table = table.row_header(false);
+    }
+    table
 }
 
 #[cfg(test)]
@@ -630,7 +639,6 @@ mod tests {
     use nsh_testing::{Headless, windowed_root};
 
     use super::*;
-    use crate::domain::ArchiveEntryPreview;
     use crate::ui::app_tokens;
 
     #[component]
@@ -655,8 +663,39 @@ mod tests {
             .child(ui_archive_viewer(&meta, "Mode", "Size", "Path"))
     }
 
+    #[component]
+    fn ArchiveSortHarness() -> impl IntoElement {
+        let meta = ArchivePreviewMeta {
+            format: "TAR".to_owned(),
+            total_entries: 2,
+            total_uncompressed_size: 2560,
+            truncated_entries: false,
+            entries: vec![
+                ArchiveEntryPreview {
+                    path: "bin/big".to_owned(),
+                    size: 2048,
+                    compressed_size: None,
+                    mode: "-rwxr-xr-x".to_owned(),
+                    is_dir: false,
+                },
+                ArchiveEntryPreview {
+                    path: "etc/small".to_owned(),
+                    size: 512,
+                    compressed_size: None,
+                    mode: "-rw-r--r--".to_owned(),
+                    is_dir: false,
+                },
+            ],
+        };
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .child(ui_archive_viewer(&meta, "Mode", "Size", "Path"))
+    }
+
     #[test]
-    fn archive_viewer_exposes_table_column_header_and_cell_roles() {
+    fn archive_viewer_exposes_grid_column_header_and_cell_roles() {
         let config = EngineConfig {
             environment: Environment {
                 os: Os::MacOs,
@@ -669,9 +708,50 @@ mod tests {
         let mut app = Headless::start(config).expect("start archive table harness");
         app.wait_for_within("etc/hosts", Duration::from_secs(2))
             .expect("archive entry visible");
-        assert_eq!(app.screen().count("role:table"), Ok(1));
+        assert_eq!(app.screen().count("role:grid"), Ok(1));
         assert_eq!(app.screen().count("role:columnheader"), Ok(3));
+        assert_eq!(app.screen().count("role:row"), Ok(2));
         assert_eq!(app.screen().count("role:cell"), Ok(3));
+    }
+
+    #[test]
+    fn archive_viewer_sorts_by_raw_size_and_renders_in_terminal_idiom() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(720.0), Points(480.0)),
+            ..EngineConfig::new(windowed_root::<ArchiveSortHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start archive sort harness");
+        app.wait_for_within("bin/big", Duration::from_secs(2))
+            .expect("archive entries mounted");
+
+        // Click Size header to sort ascending by raw byte size (512 B < 2.0 KiB).
+        app.press("Size").expect("sort archive by Size ascending");
+        app.wait_until("512 B row sorted above 2.0 KiB", Duration::from_secs(2), |s| {
+            matches!(
+                (s.layout("text:etc/small"), s.layout("text:bin/big")),
+                (Ok(Some(small)), Ok(Some(big))) if small.bounds.origin.y.0 < big.bounds.origin.y.0
+            )
+        })
+        .expect("numeric Size sort ordered etc/small before bin/big");
+
+        let term_cfg = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Terminal,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(800.0), Points(480.0)),
+            ..EngineConfig::new(windowed_root::<ArchiveSortHarness>().tokens(app_tokens()))
+        };
+        let mut term = Headless::start(term_cfg).expect("start terminal archive harness");
+        term.wait_for_within("bin/big", Duration::from_secs(2))
+            .expect("terminal archive row visible");
+        assert_eq!(term.screen().count("role:grid"), Ok(1));
     }
 
     #[component]

@@ -820,6 +820,10 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "镜像配置与运行时探测结果完全一致。",
     ),
     ("diff.col_setting", "Setting", "配置/运行时项"),
+    ("diff.col_layer", "Layer", "层"),
+    ("diff.col_path", "Path", "路径"),
+    ("diff.col_size", "Size", "大小"),
+    ("diff.col_delta", "Delta", "增减"),
     ("diff.setting_base_os", "Base OS", "基础系统"),
     (
         "diff.setting_runtime_entrypoint",

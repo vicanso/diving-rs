@@ -1,19 +1,26 @@
 //! Flat hairline panels, semantic badges, opcode/op pills, size bars, skeletons, and splits.
 
+use nsh_base::text_view::PartStyle;
 use nsh_base::{
-    CollapsibleElement, TableBodyElement, TableCellElement, TableElement, TableHeadElement,
-    TableHeaderElement, TableRowElement, TitleBarElement, collapsible, h_resizable, progress,
+    CollapsibleElement, DataTable, DataTableApi, DataTableClasses, DataTableStyles,
+    TableBodyElement, TableCellElement, TableElement, TableHeadElement, TableHeaderElement,
+    TableRowElement, TitleBarElement, collapsible, data_table, h_resizable, progress,
     resizable_panel, table, table_body, table_cell, table_head, table_header, table_row, theme,
     title_bar,
 };
+pub use nsh_base::{
+    DataTableAlign, DataTableCell, DataTableColumn, DataTableColumnPress, DataTableElement,
+    DataTablePress, DataTableRows, DataTableSelection, DataTableSort, DataTableSortDirection,
+};
+use nsh_core::element::{ComponentRef, StyleRefinement};
 use nsh_core::prelude::*;
 
 use crate::ui::icons::{IconName, ui_icon};
 use crate::ui::motion::{FAST, dur, panel_spring};
 use crate::ui::theme::{
-    border_strong, danger, danger_soft, font_mono_family, info, info_soft, op_bg, op_color,
-    opcode_bg, opcode_color, radius_inset, radius_lg, size_bar_fill, size_bar_track, success,
-    success_soft, treemap_slot, warning, warning_soft,
+    border_strong, danger, danger_soft, font_mono_family, info, info_soft, is_terminal, op_bg,
+    op_color, opcode_bg, opcode_color, radius_control, radius_inset, radius_lg, size_bar_fill,
+    size_bar_track, success, success_soft, surface_active, treemap_slot, warning, warning_soft,
 };
 use crate::ui::typography::{typo_body, typo_micro_label, typo_section_label};
 
@@ -401,4 +408,334 @@ pub fn ui_table_head() -> TableHeadElement {
 /// Table data cell (`nsh_base::table_cell`).
 pub fn ui_table_cell() -> TableCellElement {
     table_cell()
+}
+
+fn data_table_part(s: StyleRefinement) -> PartStyle {
+    PartStyle(s.into())
+}
+
+/// Imperative handle for a [`ui_data_table`] instance.
+#[derive(Clone, Copy)]
+pub struct DataTableHandle(ComponentRef<DataTable>);
+
+impl Default for DataTableHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DataTableHandle {
+    /// Creates an unbound [`DataTableHandle`] tied to the current reactive owner.
+    pub fn new() -> Self {
+        Self(component_ref::<DataTable>())
+    }
+
+    /// Attaches this handle to `table`.
+    pub fn attach(&self, table: DataTableElement) -> DataTableElement {
+        table.component_ref(&self.0)
+    }
+
+    /// Scrolls row `row` into view without animation.
+    pub fn scroll_to_row(&self, row: u32) {
+        if let Some(api) = self.0.api::<DataTableApi>() {
+            api.scroll_to_row(row, Some(false));
+        }
+    }
+}
+
+/// Constructs a non-movable [`DataTableColumn`] with `key` and localized `title`.
+pub fn ui_data_column(
+    key: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+) -> DataTableColumn {
+    let mut col = DataTableColumn::default();
+    col.key = key.into();
+    col.title = Some(title.into());
+    col.movable = Some(false);
+    col
+}
+
+/// Creates a row-level [`DataTableSelection`] for `row`.
+pub fn data_table_row_selection(row: u32) -> DataTableSelection {
+    let mut sel = DataTableSelection::default();
+    sel.row = Some(row);
+    sel
+}
+
+/// Cycles column sorting for `key`: `None -> Ascending -> Descending -> None`.
+pub fn next_data_table_sort(
+    current: Option<&DataTableSort>,
+    key: impl Into<SharedString>,
+) -> Option<DataTableSort> {
+    let key = key.into();
+    let direction = match current {
+        Some(sort) if sort.key == key => match sort.direction {
+            DataTableSortDirection::Ascending => DataTableSortDirection::Descending,
+            DataTableSortDirection::Descending => return None,
+        },
+        _ => DataTableSortDirection::Ascending,
+    };
+    let mut next = DataTableSort::default();
+    next.key = key;
+    next.direction = direction;
+    Some(next)
+}
+
+/// Styled virtualized data table wrapping `nsh_base::data_table` with semantic tokens
+/// for Desktop/Web and compact `Idiom::Terminal` rows.
+pub fn ui_data_table(accessibility_label: impl Into<SharedString>) -> DataTableElement {
+    let terminal = is_terminal();
+    let mut styles = DataTableStyles::default();
+    styles.root = Some(data_table_part(if terminal {
+        StyleRefinement::default().bg(move || theme().card)
+    } else {
+        StyleRefinement::default()
+            .rounded(radius_control)
+            .border_1()
+            .border_color(move || theme().border)
+            .bg(move || theme().card)
+    }));
+    styles.header = Some(data_table_part({
+        let base = StyleRefinement::default().bg(move || theme().muted);
+        if terminal {
+            base
+        } else {
+            base.border_b_1().border_color(move || theme().border)
+        }
+    }));
+    styles.header_cell = Some(data_table_part({
+        let base = StyleRefinement::default()
+            .text_color(move || theme().muted_foreground)
+            .font_weight(FontWeight::SEMIBOLD);
+        if terminal { base.px_1() } else { base.px_3() }
+    }));
+    styles.header_cell_sorted = Some(data_table_part(
+        StyleRefinement::default().text_color(move || theme().foreground),
+    ));
+    if !terminal {
+        styles.resize_handle = Some(data_table_part(
+            StyleRefinement::default().bg(move || theme().border.opacity(0.6)),
+        ));
+    }
+    styles.row = Some(data_table_part({
+        let base = StyleRefinement::default().bg(move || theme().card);
+        if terminal {
+            base
+        } else {
+            base.border_b_1()
+                .border_color(move || theme().border.opacity(0.45))
+        }
+    }));
+    styles.row_hover = Some(data_table_part(
+        StyleRefinement::default().bg(move || theme().accent),
+    ));
+    styles.row_selected = Some(data_table_part(
+        StyleRefinement::default().bg(surface_active),
+    ));
+    styles.cell = Some(data_table_part({
+        let base = StyleRefinement::default().text_color(move || theme().foreground);
+        if terminal { base.px_1() } else { base.px_3() }
+    }));
+    styles.empty = Some(data_table_part(
+        StyleRefinement::default()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .text_color(move || theme().muted_foreground),
+    ));
+
+    let mut classes = DataTableClasses::default();
+    classes.sort_ascending = Some("selected:text-primary".into());
+    classes.sort_descending = Some("selected:text-primary".into());
+    classes.sort_indicator = Some("text-muted-foreground ml-1".into());
+
+    data_table()
+        .accessibility_label(accessibility_label.into())
+        .font_size(px(12.0))
+        .row_height(px(30.0))
+        .header_height(Some(px(28.0)))
+        .row_selectable(true)
+        .column_selectable(false)
+        .row_header(false)
+        .movable_columns(false)
+        .resizable_columns(true)
+        .styles(styles)
+        .classes(classes)
+        .when(!terminal, |el| {
+            el.focus_within(|s| s.border_color(move || theme().ring))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Size};
+    use nsh_testing::{Headless, windowed_root};
+
+    use super::*;
+    use crate::ui::app_tokens;
+
+    #[derive(Clone, PartialEq, Eq)]
+    struct SampleRow {
+        name: &'static str,
+        size: u64,
+    }
+
+    #[component]
+    fn DataTableHarness() -> impl IntoElement {
+        let sort = signal(None::<DataTableSort>);
+        let selected = signal(None::<DataTableSelection>);
+        let activated = signal(None::<SharedString>);
+
+        let rows = computed(move || {
+            let mut items = vec![
+                SampleRow {
+                    name: "zeta",
+                    size: 100,
+                },
+                SampleRow {
+                    name: "alpha",
+                    size: 300,
+                },
+            ];
+            if let Some(s) = sort.get() {
+                match s.key.as_str() {
+                    "name" => items.sort_by_key(|a| a.name),
+                    "size" => items.sort_by_key(|a| a.size),
+                    _ => {}
+                }
+                if s.direction == DataTableSortDirection::Descending {
+                    items.reverse();
+                }
+            }
+            items
+        });
+
+        let table_rows = computed(move || {
+            rows.with(|list| {
+                DataTableRows::new(list.len())
+                    .texts("name", list.iter().map(|r| r.name))
+                    .texts("size", list.iter().map(|r| format!("{} B", r.size)))
+            })
+        });
+
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .gap_2()
+            .child(text(move || {
+                format!(
+                    "Activated={}",
+                    activated
+                        .get()
+                        .unwrap_or_else(|| SharedString::from("none"))
+                )
+            }))
+            .child(
+                ui_data_table("Sample table")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .columns({
+                        let mut c_name = ui_data_column("name", "Name");
+                        c_name.sortable = true;
+                        c_name.grow = Some(1.0);
+                        let mut c_size = ui_data_column("size", "Size");
+                        c_size.sortable = true;
+                        c_size.align = DataTableAlign::End;
+                        c_size.width = Some(px(90.0));
+                        vec![c_name, c_size]
+                    })
+                    .data(move || table_rows.get())
+                    .sort(move || sort.get())
+                    .selection(move || selected.get())
+                    .on_sort_change(move |next: &Option<DataTableSort>| sort.set(next.clone()))
+                    .on_column_press(move |press: &DataTableColumnPress| {
+                        let key = if press.column == 0 { "name" } else { "size" };
+                        let next =
+                            sort.with_untracked(|cur| next_data_table_sort(cur.as_ref(), key));
+                        sort.set(next);
+                    })
+                    .on_selection_change(move |next: &Option<DataTableSelection>| {
+                        selected.set(*next);
+                    })
+                    .on_row_activate(move |row: &u32| {
+                        let picked = rows.with_untracked(|list| {
+                            list.get(*row as usize).map(|r| SharedString::from(r.name))
+                        });
+                        activated.set(picked);
+                    }),
+            )
+    }
+
+    #[test]
+    fn data_table_sort_cycle_helper_transitions() {
+        let s1 = next_data_table_sort(None, "size").expect("ascending");
+        assert_eq!(s1.key.as_str(), "size");
+        assert_eq!(s1.direction, DataTableSortDirection::Ascending);
+
+        let s2 = next_data_table_sort(Some(&s1), "size").expect("descending");
+        assert_eq!(s2.direction, DataTableSortDirection::Descending);
+
+        assert_eq!(next_data_table_sort(Some(&s2), "size"), None);
+        let switched = next_data_table_sort(Some(&s1), "name").expect("new column ascending");
+        assert_eq!(switched.key.as_str(), "name");
+        assert_eq!(switched.direction, DataTableSortDirection::Ascending);
+    }
+
+    #[test]
+    fn data_table_exposes_grid_roles_sorts_and_activates_on_desktop() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(720.0), Points(480.0)),
+            ..EngineConfig::new(windowed_root::<DataTableHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start DataTableHarness");
+        app.wait_for_within("zeta", Duration::from_secs(2))
+            .expect("initial rows mounted");
+        assert_eq!(app.screen().count("role:grid"), Ok(1));
+        assert_eq!(app.screen().count("role:columnheader"), Ok(2));
+        assert_eq!(app.screen().count("role:cell"), Ok(4));
+
+        // Sort ascending by Name: alpha above zeta.
+        app.press("Name").expect("sort Name ascending");
+        app.wait_until("alpha before zeta", Duration::from_secs(2), |s| {
+            matches!(
+                (s.layout("text:alpha"), s.layout("text:zeta")),
+                (Ok(Some(a)), Ok(Some(z))) if a.bounds.origin.y.0 < z.bounds.origin.y.0
+            )
+        })
+        .expect("Name ascending sorted");
+
+        // Select first row via press and activate with Enter.
+        app.press("text:alpha").expect("select alpha");
+        app.press_key("enter").expect("activate selected row");
+        app.wait_for_within("Activated=alpha", Duration::from_secs(2))
+            .expect("Enter activates selected row");
+    }
+
+    #[test]
+    fn data_table_renders_and_sorts_in_terminal_idiom() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Terminal,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(800.0), Points(480.0)),
+            ..EngineConfig::new(windowed_root::<DataTableHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start terminal DataTableHarness");
+        app.wait_for_within("zeta", Duration::from_secs(2))
+            .expect("terminal rows mounted");
+        assert_eq!(app.screen().count("role:grid"), Ok(1));
+        app.press("Name").expect("sort Name in terminal");
+        app.wait_for_within("▲", Duration::from_secs(2))
+            .expect("terminal sort glyph shown");
+    }
 }

@@ -6,8 +6,7 @@ use diving_model::{
     BaseLayerMode, BaseLayerSkipReason, ChangeSet, DiffLayer, FileChange, ImageDiff, ParityStatus,
     Recommendation,
 };
-use nsh_core::AccessibilityState;
-use nsh_core::keymap::When;
+use nsh_core::keymap::{OverFocused, When};
 use nsh_core::prelude::*;
 
 use crate::domain::{
@@ -20,18 +19,21 @@ use crate::i18n::{
     strip_inline_markdown, t, tf,
 };
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, SelectItem, TabOption, UiSize,
-    apply_scroll_edge_fade_vertical, diverge_down, diverge_up, font_mono_family, info, is_terminal,
-    radius_control, radius_inset, surface_active, theme, typo_micro_label, ui_badge, ui_banner,
-    ui_button, ui_checkbox, ui_dialog, ui_diff_viewer, ui_empty_state, ui_field, ui_input,
-    ui_number_input, ui_opcode_pill, ui_panel, ui_panel_titled, ui_segmented, ui_select,
-    ui_separator, ui_skeleton, ui_spinner, ui_table, ui_table_body, ui_table_cell, ui_table_head,
-    ui_table_header, ui_table_row, ui_tabs, ui_tooltip,
+    BadgeTone, BannerTone, ButtonVariant, DataTableAlign, DataTableCell, DataTableColumnPress,
+    DataTableHandle, DataTablePress, DataTableRows, DataTableSelection, DataTableSort,
+    DataTableSortDirection, IconName, SegmentOption, SelectItem, TabOption, UiSize,
+    apply_scroll_edge_fade_vertical, data_table_row_selection, diverge_down, diverge_up,
+    font_mono_family, info, is_terminal, next_data_table_sort, radius_control, radius_inset, theme,
+    typo_micro_label, ui_badge, ui_banner, ui_button, ui_checkbox, ui_data_column, ui_data_table,
+    ui_dialog, ui_diff_viewer, ui_empty_state, ui_field, ui_input, ui_number_input, ui_opcode_pill,
+    ui_panel, ui_panel_titled, ui_segmented, ui_select, ui_separator, ui_skeleton, ui_spinner,
+    ui_table, ui_table_body, ui_table_cell, ui_table_head, ui_table_header, ui_table_row, ui_tabs,
+    ui_tooltip,
 };
 
 const MINUS_SIGN: char = '−';
-const DIFF_FILE_ROW_HEIGHT: f32 = 28.0;
-const DIFF_FILE_MAX_HEIGHT: f32 = 280.0;
+const DIFF_FILE_ROW_HEIGHT: f32 = 30.0;
+const DIFF_FILE_MAX_HEIGHT: f32 = 300.0;
 
 /// Formats signed byte difference using explicit `+` or typographic `−` minus sign.
 pub fn format_signed_bytes(delta: i64) -> String {
@@ -1547,14 +1549,56 @@ fn file_changes_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement
     });
     let is_empty = computed(move || bucket_data.with(|(_, _, files)| files.is_empty()));
     let selected_file_key = signal(None::<String>);
+    let sort = signal(None::<DataTableSort>);
     let list_focused = signal(false);
-    let list_ref = element_ref();
+    let table_ref = element_ref();
+    let table_handle = DataTableHandle::new();
     let copy_state = state.clone();
 
-    list_ref.on_focus_in(move || {
-        let _ = list_focused.try_set(true);
+    effect(move || {
+        let _ = active.get();
+        let _ = unexpected_only.get();
+        selected_file_key.set(None);
+        table_handle.scroll_to_row(0);
     });
-    list_ref.on_focus_out(move || {
+
+    let sorted_files = computed(move || {
+        let (_, _, files) = bucket_data.get();
+        let Some(active_sort) = sort.get() else {
+            return files;
+        };
+        let mut sorted = (*files).clone();
+        match active_sort.key.as_str() {
+            "layer" => {
+                sorted.sort_by(|a, b| a.layer.cmp(&b.layer).then_with(|| a.path.cmp(&b.path)))
+            }
+            "path" => sorted.sort_by(|a, b| a.path.cmp(&b.path)),
+            "size" => sorted.sort_by(|a, b| {
+                a.target_size
+                    .cmp(&b.target_size)
+                    .then_with(|| a.path.cmp(&b.path))
+            }),
+            "delta" => {
+                sorted.sort_by(|a, b| a.delta().cmp(&b.delta()).then_with(|| a.path.cmp(&b.path)))
+            }
+            _ => {}
+        }
+        if active_sort.direction == DataTableSortDirection::Descending {
+            sorted.reverse();
+        }
+        SharedRef::new(sorted)
+    });
+
+    table_ref.on_focus_in(move || {
+        let _ = list_focused.try_set(true);
+        if selected_file_key.get_untracked().is_none()
+            && let Some(key) = sorted_files
+                .with_untracked(|files| files.first().map(|r| format!("{}:{}", r.layer, r.path)))
+        {
+            selected_file_key.set(Some(key));
+        }
+    });
+    table_ref.on_focus_out(move || {
         let _ = list_focused.try_set(false);
     });
 
@@ -1569,33 +1613,16 @@ fn file_changes_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement
         if !list_active.get() {
             return;
         }
-        let nav_opts = KeyOptions {
-            when: When::NotEditing,
-            repeat: true,
-            for_focus: true,
-            ..Default::default()
-        };
-        let up_list = list_ref;
-        on_key_with("up", nav_opts, move |_| {
-            step_diff_file_selection(&bucket_data, selected_file_key, &up_list, -1);
-        });
-        let down_list = list_ref;
-        on_key_with("down", nav_opts, move |_| {
-            step_diff_file_selection(&bucket_data, selected_file_key, &down_list, 1);
-        });
         let act_opts = KeyOptions {
             when: When::NotEditing,
             repeat: false,
             for_focus: true,
+            over_focused: OverFocused::Always,
             ..Default::default()
         };
-        let enter_state = nav_copy_state.clone();
-        on_key_with("enter", act_opts, move |_| {
-            activate_diff_file_row(&bucket_data, selected_file_key, &enter_state, None);
-        });
         let space_state = nav_copy_state.clone();
         on_key_with("space", act_opts, move |_| {
-            activate_diff_file_row(&bucket_data, selected_file_key, &space_state, None);
+            activate_diff_file_row(&sorted_files, selected_file_key, &space_state, None);
         });
     });
 
@@ -1672,6 +1699,40 @@ fn file_changes_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement
             }
             let row_copy_state = copy_state.clone();
 
+            let table_rows = computed(move || {
+                sorted_files.with(|files| {
+                    DataTableRows::new(files.len())
+                        .texts("layer", files.iter().map(|r| format!("L{}", r.layer)))
+                        .texts("path", files.iter().map(|r| format!("/{}", r.path)))
+                        .texts(
+                            "size",
+                            files.iter().map(|r| {
+                                format!(
+                                    "{} → {}",
+                                    format_bytes(r.base_size),
+                                    format_bytes(r.target_size)
+                                )
+                            }),
+                        )
+                        .texts(
+                            "delta",
+                            files.iter().map(|r| format_signed_bytes(r.delta())),
+                        )
+                })
+            });
+            let table_selection = computed(move || {
+                let sel = selected_file_key.get()?;
+                sorted_files.with(|files| {
+                    files
+                        .iter()
+                        .position(|r| format!("{}:{}", r.layer, r.path) == sel)
+                        .map(|idx| data_table_row_selection(idx as u32))
+                })
+            });
+            let press_state = row_copy_state.clone();
+            let activate_state = row_copy_state;
+            let terminal = is_terminal();
+
             view()
                 .flex_col()
                 .gap_2()
@@ -1695,251 +1756,194 @@ fn file_changes_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement
                 ))
                 .child(
                     view()
+                        .element_ref(&table_ref)
                         .h(move || {
-                            let len = bucket_data.with(|(_, _, files)| files.len());
-                            let h_pt = (len as f32 * DIFF_FILE_ROW_HEIGHT)
-                                .clamp(DIFF_FILE_ROW_HEIGHT, DIFF_FILE_MAX_HEIGHT);
-                            px(h_pt)
+                            let len = sorted_files.with(|files| files.len());
+                            let border_h = if terminal { 0.0 } else { 2.0 };
+                            let header_h = if terminal { 18.0 } else { 28.0 };
+                            let row_h = if terminal { 18.0 } else { DIFF_FILE_ROW_HEIGHT };
+                            let max_body = if terminal {
+                                180.0
+                            } else {
+                                DIFF_FILE_MAX_HEIGHT
+                            };
+                            px(border_h + header_h + (len as f32 * row_h).clamp(row_h, max_body))
                         })
                         .child(
-                            list(
-                                move || bucket_data.with(|(_, _, files)| files.len()),
-                                move |at| {
-                                    let click_state = row_copy_state.clone();
-                                    let key_state = row_copy_state.clone();
-                                    view()
-                                        .w_full()
-                                        .h(px(DIFF_FILE_ROW_HEIGHT))
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .px_2()
-                                        .role(AccessibilityRole::Button)
-                                        .focusable(true)
-                                        .accessibility_state(move || {
-                                            let row_key = bucket_data.with(|(_, _, files)| {
-                                                files
-                                                    .get(at.index())
-                                                    .map(|r| format!("{}:{}", r.layer, r.path))
-                                            });
-                                            let is_sel = row_key.is_some()
-                                                && row_key == selected_file_key.get();
-                                            AccessibilityState {
-                                                selected: is_sel,
-                                                ..AccessibilityState::default()
-                                            }
-                                        })
-                                        .selected(|s| s.bg(surface_active))
-                                        .bg(move || {
-                                            let row_key = bucket_data.with(|(_, _, files)| {
-                                                files
-                                                    .get(at.index())
-                                                    .map(|r| format!("{}:{}", r.layer, r.path))
-                                            });
-                                            if row_key.is_some()
-                                                && row_key == selected_file_key.get()
-                                            {
-                                                surface_active()
-                                            } else {
-                                                theme().background
-                                            }
-                                        })
-                                        .focus_visible(|s| {
-                                            s.outline(px(2.0)).outline_color(move || theme().ring)
-                                        })
-                                        .hover(|s| s.bg(move || theme().accent))
-                                        .border_b_1()
-                                        .border_color(move || theme().border.opacity(0.45))
-                                        .on_focus(move || {
-                                            if let Some(key) =
-                                                bucket_data.with_untracked(|(_, _, files)| {
+                            table_handle.attach(
+                                ui_data_table("Changed files")
+                                    .w_full()
+                                    .h_full()
+                                    .columns(move || {
+                                        let cur_lang = lang.get();
+                                        let mut c_layer =
+                                            ui_data_column("layer", t(cur_lang, "diff.col_layer"));
+                                        c_layer.width = Some(px(70.0));
+                                        c_layer.min_width = Some(px(56.0));
+                                        c_layer.sortable = true;
+
+                                        let mut c_path =
+                                            ui_data_column("path", t(cur_lang, "diff.col_path"));
+                                        c_path.min_width = Some(px(180.0));
+                                        c_path.grow = Some(1.0);
+                                        c_path.sortable = true;
+
+                                        let mut c_size =
+                                            ui_data_column("size", t(cur_lang, "diff.col_size"));
+                                        c_size.width = Some(px(148.0));
+                                        c_size.min_width = Some(px(110.0));
+                                        c_size.align = DataTableAlign::End;
+                                        c_size.sortable = true;
+
+                                        let mut c_delta =
+                                            ui_data_column("delta", t(cur_lang, "diff.col_delta"));
+                                        c_delta.width = Some(px(96.0));
+                                        c_delta.min_width = Some(px(76.0));
+                                        c_delta.align = DataTableAlign::End;
+                                        c_delta.sortable = true;
+
+                                        vec![c_layer, c_path, c_size, c_delta]
+                                    })
+                                    .data(move || table_rows.get())
+                                    .sort(move || sort.get())
+                                    .selection(move || table_selection.get())
+                                    .on_sort_change(move |next: &Option<DataTableSort>| {
+                                        sort.set(next.clone());
+                                    })
+                                    .on_column_press(move |press: &DataTableColumnPress| {
+                                        let key = match press.column {
+                                            0 => "layer",
+                                            1 => "path",
+                                            2 => "size",
+                                            3 => "delta",
+                                            _ => return,
+                                        };
+                                        let next = sort.with_untracked(|cur| {
+                                            next_data_table_sort(cur.as_ref(), key)
+                                        });
+                                        sort.set(next);
+                                    })
+                                    .on_selection_change(
+                                        move |next: &Option<DataTableSelection>| {
+                                            let key = next.and_then(|s| {
+                                                sorted_files.with_untracked(|files| {
                                                     files
-                                                        .get(at.index())
+                                                        .get(s.row? as usize)
                                                         .map(|r| format!("{}:{}", r.layer, r.path))
                                                 })
-                                            {
-                                                selected_file_key.set(Some(key));
-                                            }
-                                        })
-                                        .on_key_down(move |ev: &KeyEvent| {
-                                            if matches!(ev.key.as_str(), "Enter" | "Space" | " ") {
-                                                activate_diff_file_row(
-                                                    &bucket_data,
-                                                    selected_file_key,
-                                                    &key_state,
-                                                    Some(at.index()),
-                                                );
-                                            }
-                                        })
-                                        .on_press(move || {
-                                            if let Some((key, path)) =
-                                                bucket_data.with(|(_, _, files)| {
-                                                    files.get(at.index()).map(|r| {
-                                                        (
-                                                            format!("{}:{}", r.layer, r.path),
-                                                            r.path.clone(),
-                                                        )
-                                                    })
-                                                })
-                                            {
-                                                selected_file_key.set(Some(key));
-                                                copy_diff_path(&click_state, &path);
-                                            }
-                                        })
-                                        .child(ui_badge(
-                                            move || {
-                                                SharedString::from(bucket_data.with(
-                                                    |(_, _, files)| {
-                                                        files
-                                                            .get(at.index())
-                                                            .map_or_else(String::new, |row| {
-                                                                format!("L{}", row.layer)
-                                                            })
-                                                    },
-                                                ))
-                                            },
-                                            BadgeTone::Neutral,
-                                        ))
-                                        .child(
-                                            text(move || {
-                                                bucket_data.with(|(_, _, files)| {
-                                                    files
-                                                        .get(at.index())
-                                                        .map_or_else(String::new, |row| {
-                                                            format!("/{}", row.path)
-                                                        })
-                                                })
-                                            })
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .text_xs()
-                                            .font_family(font_mono_family())
-                                            .number_of_lines(1)
-                                            .text_color(move || theme().foreground),
-                                        )
-                                        .child(when(
-                                            move || {
-                                                active.get() == DiffFileTab::Resized
-                                                    && bucket_data.with(|(_, _, files)| {
-                                                        files
-                                                            .get(at.index())
-                                                            .is_some_and(|r| r.is_binary)
-                                                    })
-                                            },
-                                            move || {
-                                                ui_badge(
-                                                    move || {
-                                                        SharedString::from(t(
-                                                            lang.get(),
-                                                            "diff.badge_binary",
-                                                        ))
-                                                    },
+                                            });
+                                            selected_file_key.set(key);
+                                        },
+                                    )
+                                    .on_row_press(move |press: &DataTablePress| {
+                                        activate_diff_file_row(
+                                            &sorted_files,
+                                            selected_file_key,
+                                            &press_state,
+                                            Some(press.row as usize),
+                                        );
+                                    })
+                                    .on_row_activate(move |row: &u32| {
+                                        activate_diff_file_row(
+                                            &sorted_files,
+                                            selected_file_key,
+                                            &activate_state,
+                                            Some(*row as usize),
+                                        );
+                                    })
+                                    .render_cell(move |cell: &DataTableCell| {
+                                        let entry = sorted_files.with_untracked(|files| {
+                                            files.get(cell.row as usize).cloned()
+                                        });
+                                        let is_resized = active.get() == DiffFileTab::Resized;
+                                        match (cell.key.as_str(), entry) {
+                                            ("layer", Some(row)) => view()
+                                                .items_start()
+                                                .child(ui_badge(
+                                                    format!("L{}", row.layer),
                                                     BadgeTone::Neutral,
-                                                )
-                                            },
-                                        ))
-                                        .child(when(
-                                            move || {
-                                                active.get() == DiffFileTab::Resized
-                                                    && bucket_data.with(|(_, _, files)| {
-                                                        files.get(at.index()).is_some_and(|r| {
-                                                            r.content_changed
-                                                                || r.base_mode != r.target_mode
-                                                                || r.base_link != r.target_link
-                                                        })
+                                                ))
+                                                .into_element(),
+                                            ("path", Some(row)) => {
+                                                let drift_key = if row.content_changed {
+                                                    Some("diff.badge_content")
+                                                } else if row.base_mode != row.target_mode {
+                                                    Some("diff.badge_mode")
+                                                } else if row.base_link != row.target_link {
+                                                    Some("diff.badge_link")
+                                                } else {
+                                                    None
+                                                };
+                                                view()
+                                                    .w_full()
+                                                    .min_w(px(0.0))
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        text(format!("/{}", row.path))
+                                                            .flex_1()
+                                                            .min_w(px(0.0))
+                                                            .text_xs()
+                                                            .font_family(font_mono_family())
+                                                            .number_of_lines(1)
+                                                            .text_color(move || theme().foreground),
+                                                    )
+                                                    .when(is_resized && row.is_binary, |r| {
+                                                        r.child(ui_badge(
+                                                            move || {
+                                                                SharedString::from(t(
+                                                                    lang.get(),
+                                                                    "diff.badge_binary",
+                                                                ))
+                                                            },
+                                                            BadgeTone::Neutral,
+                                                        ))
                                                     })
-                                            },
-                                            move || {
-                                                ui_badge(
-                                                    move || {
-                                                        let l = lang.get();
-                                                        let key =
-                                                            bucket_data.with(|(_, _, files)| {
-                                                                match files.get(at.index()) {
-                                                                    Some(r)
-                                                                        if r.content_changed =>
-                                                                    {
-                                                                        "diff.badge_content"
-                                                                    }
-                                                                    Some(r)
-                                                                        if r.base_mode
-                                                                            != r.target_mode =>
-                                                                    {
-                                                                        "diff.badge_mode"
-                                                                    }
-                                                                    Some(r)
-                                                                        if r.base_link
-                                                                            != r.target_link =>
-                                                                    {
-                                                                        "diff.badge_link"
-                                                                    }
-                                                                    _ => "diff.badge_content",
-                                                                }
-                                                            });
-                                                        SharedString::from(t(l, key))
-                                                    },
-                                                    BadgeTone::Warning,
-                                                )
-                                            },
-                                        ))
-                                        .child(
-                                            text(move || {
-                                                bucket_data.with(|(_, _, files)| {
-                                                    files.get(at.index()).map_or_else(
-                                                        String::new,
-                                                        |row| {
-                                                            format!(
-                                                                "{} → {}",
-                                                                format_bytes(row.base_size),
-                                                                format_bytes(row.target_size)
-                                                            )
+                                                    .when_some(
+                                                        drift_key.filter(|_| is_resized),
+                                                        |r, badge_key| {
+                                                            r.child(ui_badge(
+                                                                move || {
+                                                                    SharedString::from(t(
+                                                                        lang.get(),
+                                                                        badge_key,
+                                                                    ))
+                                                                },
+                                                                BadgeTone::Warning,
+                                                            ))
                                                         },
                                                     )
-                                                })
-                                            })
-                                            .w(px(140.0))
+                                                    .into_element()
+                                            }
+                                            ("size", Some(row)) => text(format!(
+                                                "{} → {}",
+                                                format_bytes(row.base_size),
+                                                format_bytes(row.target_size)
+                                            ))
+                                            .w_full()
                                             .text_xs()
                                             .font_family(font_mono_family())
                                             .tabular_nums()
                                             .text_right()
-                                            .text_color(move || theme().muted_foreground),
-                                        )
-                                        .child(
-                                            text(move || {
-                                                bucket_data.with(|(_, _, files)| {
-                                                    files.get(at.index()).map_or_else(
-                                                        || "0 B".to_owned(),
-                                                        |row| format_signed_bytes(row.delta()),
-                                                    )
-                                                })
-                                            })
-                                            .w(px(88.0))
-                                            .text_xs()
-                                            .font_family(font_mono_family())
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .tabular_nums()
-                                            .text_right()
-                                            .text_color(move || {
-                                                let delta = bucket_data.with(|(_, _, files)| {
-                                                    files.get(at.index()).map_or(0, |r| r.delta())
-                                                });
-                                                delta_color(delta)
-                                            }),
-                                        )
-                                },
-                            )
-                            .element_ref(&list_ref)
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .estimated_item_size(px(DIFF_FILE_ROW_HEIGHT))
-                            .keys(move || {
-                                bucket_data.with(|(_, _, files)| {
-                                    files
-                                        .iter()
-                                        .map(|f| format!("{}:{}", f.layer, f.path))
-                                        .collect::<Vec<String>>()
-                                })
-                            }),
+                                            .text_color(move || theme().muted_foreground)
+                                            .into_element(),
+                                            ("delta", Some(row)) => {
+                                                let delta = row.delta();
+                                                text(format_signed_bytes(delta))
+                                                    .w_full()
+                                                    .text_xs()
+                                                    .font_family(font_mono_family())
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .tabular_nums()
+                                                    .text_right()
+                                                    .text_color(move || delta_color(delta))
+                                                    .into_element()
+                                            }
+                                            _ => view().into_element(),
+                                        }
+                                    }),
+                            ),
                         ),
                 )
                 .into_element()
@@ -1947,50 +1951,24 @@ fn file_changes_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement
     )
 }
 
-fn step_diff_file_selection(
-    bucket_data: &Memo<(usize, usize, SharedRef<Vec<FileChange>>)>,
-    selected_file_key: Signal<Option<String>>,
-    list_ref: &ElementRef,
-    delta: isize,
-) {
-    bucket_data.with_untracked(|(_, _, files)| {
-        if files.is_empty() {
-            return;
-        }
-        let cur_pos = selected_file_key.get_untracked().and_then(|sel| {
-            files
-                .iter()
-                .position(|r| format!("{}:{}", r.layer, r.path) == sel)
-        });
-        let next_pos = match cur_pos {
-            Some(pos) => (pos as isize + delta).clamp(0, (files.len() - 1) as isize) as usize,
-            None if delta >= 0 => 0,
-            None => files.len() - 1,
-        };
-        if let Some(row) = files.get(next_pos) {
-            selected_file_key.set(Some(format!("{}:{}", row.layer, row.path)));
-            list_ref.scroll_to_index(next_pos as u32, Percentage(0.5), px(0.0), false);
-        }
-    });
-}
-
 fn activate_diff_file_row(
-    bucket_data: &Memo<(usize, usize, SharedRef<Vec<FileChange>>)>,
+    files_sig: &Memo<SharedRef<Vec<FileChange>>>,
     selected_file_key: Signal<Option<String>>,
     state: &AppState,
-    fallback_idx: Option<usize>,
+    explicit_idx: Option<usize>,
 ) {
-    let found = bucket_data.with_untracked(|(_, _, files)| {
-        if let Some(sel) = selected_file_key.get_untracked()
-            && let Some(row) = files
+    let found = files_sig.with_untracked(|files| {
+        if let Some(idx) = explicit_idx {
+            return files
+                .get(idx)
+                .map(|r| (format!("{}:{}", r.layer, r.path), r.path.clone()));
+        }
+        selected_file_key.get_untracked().and_then(|sel| {
+            files
                 .iter()
                 .find(|r| format!("{}:{}", r.layer, r.path) == sel)
-        {
-            return Some((sel, row.path.clone()));
-        }
-        fallback_idx
-            .and_then(|idx| files.get(idx))
-            .map(|r| (format!("{}:{}", r.layer, r.path), r.path.clone()))
+                .map(|r| (sel, r.path.clone()))
+        })
     });
     if let Some((key, path)) = found {
         selected_file_key.set(Some(key));
@@ -2346,13 +2324,38 @@ mod tests {
         assert!(app.shows("Security"));
         assert!(app.shows("/usr/share/item-000.dat"));
 
-        // Scroll File Changes virtual_list past row 80 to verify cell recycling renders updated rows.
-        app.scroll("/usr/share/item-000.dat", px(2400.0))
-            .expect("scroll File Changes virtual list");
-        app.wait_for_within("/usr/share/item-095.dat", Duration::from_secs(3))
-            .expect("recycled virtual_list renders bottom rows");
+        assert_eq!(app.screen().count("role:grid"), Ok(1));
 
-        // Switch to 1-row Removed tab without tearing down virtual_list
+        // Scroll File Changes DataTable past row 80 to verify row recycling renders updated rows.
+        let grid_bounds = app
+            .screen()
+            .layout("role:grid")
+            .expect("query DataTable grid layout")
+            .expect("DataTable grid bounds")
+            .bounds;
+        let table_scroll_id = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| {
+                n.scroll.as_ref().is_some_and(|s| !s.horizontal)
+                    && n.bounds.origin.y >= grid_bounds.origin.y
+                    && n.bounds.size.height <= grid_bounds.size.height
+            })
+            .expect("File Changes DataTable vertical scroll node")
+            .id;
+        app.scroll(&format!("view:{table_scroll_id}"), px(2700.0))
+            .expect("scroll File Changes DataTable");
+        app.wait_for_within("/usr/share/item-095.dat", Duration::from_secs(3))
+            .expect("recycled DataTable renders bottom rows");
+
+        // Click recycled bottom row to verify press copies its path.
+        app.press("/usr/share/item-095.dat")
+            .expect("click recycled row copies path to status notice");
+        app.wait_for_within("Copied: /usr/share/item-095.dat", Duration::from_secs(2))
+            .expect("recycled row press copies item-095 path");
+
+        // Switch to 1-row Removed tab without tearing down DataTable
         app.press("Removed (1)").expect("switch to Removed tab");
         app.wait_for_within("/tmp/only-one.txt", Duration::from_secs(3))
             .expect("removed row renders accurately after tab switch");
@@ -2360,6 +2363,26 @@ mod tests {
         app.press("Added (100)").expect("switch back to Added tab");
         app.wait_for_within("/usr/share/item-000.dat", Duration::from_secs(3))
             .expect("added row 000 restored");
+
+        // Sort Delta ascending then descending and verify item-099 (+100 KiB) moves above item-098.
+        app.press("Delta")
+            .expect("sort File Changes by Delta ascending");
+        app.press("Delta")
+            .expect("sort File Changes by Delta descending");
+        app.wait_until(
+            "descending Delta sort puts +100 KiB row at top",
+            Duration::from_secs(2),
+            |s| {
+                matches!(
+                    (
+                        s.layout("text:/item-099\\.dat/"),
+                        s.layout("text:/item-098\\.dat/"),
+                    ),
+                    (Ok(Some(top)), Ok(Some(next))) if top.bounds.origin.y.0 < next.bounds.origin.y.0
+                )
+            },
+        )
+        .expect("descending Delta sort moved item-099 above item-098");
     }
 
     #[test]
@@ -2591,19 +2614,19 @@ mod tests {
 
         for _ in 0..32 {
             app.press_key("tab").expect("tab into diff file rows");
-            if app.screen().selected("role:button[/item-000\\.dat/]") == Ok(true) {
+            if app.screen().selected("role:row[/item-000\\.dat/]") == Ok(true) {
                 break;
             }
         }
         assert_eq!(
-            app.screen().selected("role:button[/item-000\\.dat/]"),
+            app.screen().selected("role:row[/item-000\\.dat/]"),
             Ok(true)
         );
         app.press_key("down").expect("move down to item-001");
         app.wait_until(
             "item-001 selected via arrow key",
             Duration::from_secs(2),
-            |s| s.selected("role:button[/item-001\\.dat/]") == Ok(true),
+            |s| s.selected("role:row[/item-001\\.dat/]") == Ok(true),
         )
         .expect("second diff file row selected");
         app.press_key("space")

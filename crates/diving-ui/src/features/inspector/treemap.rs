@@ -3,22 +3,23 @@
 use std::sync::Arc;
 
 use diving_model::{DockerAnalyzeResult, FileTreeItem};
-use nsh_core::AccessibilityState;
-use nsh_core::keymap::When;
+use nsh_core::keymap::{OverFocused, When};
 use nsh_core::prelude::*;
 
 use crate::domain::{
-    AppRoute, AppState, FileKind, FileTreeRow, FsNode, InspectorTab, SharedRef, TreemapHoverInfo,
+    AppRoute, AppState, FileTreeRow, FsNode, InspectorTab, SharedRef, TreemapHoverInfo,
     TreemapTile, TreemapViewMode, classify_file_kind, dominant_layer, find_fs_node, format_bytes,
     layout_treemap_tiles, slot_for_layer, top_three_layers,
 };
 use crate::features::sidebar::APP_SIDEBAR_WIDTH;
 use crate::i18n::{t, tf};
 use crate::ui::{
-    BadgeTone, ButtonVariant, IconName, SegmentOption, UiSize, font_mono_family, is_terminal,
-    radius_control, radius_inset, surface_active, theme, treemap_ink, treemap_slot, ui_badge,
-    ui_button, ui_empty_state, ui_file_icon, ui_icon, ui_segmented, ui_spinner, ui_toolbar,
-    ui_treemap_size_bar,
+    BadgeTone, ButtonVariant, DataTableAlign, DataTableCell, DataTableColumnPress, DataTablePress,
+    DataTableRows, DataTableSelection, DataTableSort, DataTableSortDirection, IconName,
+    SegmentOption, UiSize, data_table_row_selection, font_mono_family, is_terminal,
+    next_data_table_sort, radius_control, radius_inset, theme, treemap_ink, treemap_slot, ui_badge,
+    ui_button, ui_data_column, ui_data_table, ui_empty_state, ui_file_icon, ui_icon, ui_segmented,
+    ui_spinner, ui_toolbar, ui_treemap_size_bar,
 };
 
 const MIN_LABEL_W: f32 = 56.0;
@@ -527,89 +528,91 @@ fn treemap_table_view(
     treemap_table_list(state, res, signal(items))
 }
 
-fn step_treemap_table_selection(
-    rows: Signal<Arc<Vec<TreemapTableRow>>>,
+fn set_treemap_hovered_entry(state: &AppState, entry: &TreemapTableRow) {
+    state.treemap_hovered.set(Some(TreemapHoverInfo {
+        name: entry.name.clone(),
+        path: entry.path.clone(),
+        size: entry.size,
+        layer: entry.layer,
+        share: entry.share,
+    }));
+}
+
+fn sync_treemap_table_selection(
+    rows: &Memo<Arc<Vec<TreemapTableRow>>>,
     selected_path: Signal<Option<String>>,
     state: &AppState,
-    list_ref: &ElementRef,
+    row_idx: Option<usize>,
+) {
+    let entry = row_idx.and_then(|idx| rows.with_untracked(|list| list.get(idx).cloned()));
+    match entry {
+        Some(entry) => {
+            selected_path.set(Some(entry.path.clone()));
+            set_treemap_hovered_entry(state, &entry);
+        }
+        None => {
+            selected_path.set(None);
+        }
+    }
+}
+
+fn step_treemap_table_selection(
+    rows: &Memo<Arc<Vec<TreemapTableRow>>>,
+    selected_path: Signal<Option<String>>,
+    state: &AppState,
     delta: isize,
 ) {
-    move_treemap_table_selection(rows, selected_path, state, list_ref, Some(delta), false);
-}
-
-fn jump_treemap_table_selection(
-    rows: Signal<Arc<Vec<TreemapTableRow>>>,
-    selected_path: Signal<Option<String>>,
-    state: &AppState,
-    list_ref: &ElementRef,
-    to_end: bool,
-) {
-    move_treemap_table_selection(rows, selected_path, state, list_ref, None, to_end);
-}
-
-fn move_treemap_table_selection(
-    rows: Signal<Arc<Vec<TreemapTableRow>>>,
-    selected_path: Signal<Option<String>>,
-    state: &AppState,
-    list_ref: &ElementRef,
-    delta: Option<isize>,
-    to_end: bool,
-) {
-    rows.with_untracked(|list| {
+    let next_pos = rows.with_untracked(|list| {
         if list.is_empty() {
-            return;
+            return None;
         }
-        let next_pos = match delta {
-            Some(step) => {
-                let cur_pos = selected_path
-                    .get_untracked()
-                    .and_then(|sel| list.iter().position(|row| row.path == sel));
-                match cur_pos {
-                    Some(pos) => (pos as isize + step).clamp(0, (list.len() - 1) as isize) as usize,
-                    None if step >= 0 => 0,
-                    None => list.len() - 1,
-                }
-            }
-            None if to_end => list.len() - 1,
-            None => 0,
+        let cur_pos = selected_path
+            .get_untracked()
+            .and_then(|sel| list.iter().position(|row| row.path == sel));
+        let pos = match cur_pos {
+            Some(pos) => (pos as isize + delta).clamp(0, (list.len() - 1) as isize) as usize,
+            None if delta >= 0 => 0,
+            None => list.len() - 1,
         };
-        if let Some(entry) = list.get(next_pos) {
-            selected_path.set(Some(entry.path.clone()));
-            state.treemap_hovered.set(Some(TreemapHoverInfo {
-                name: entry.name.clone(),
-                path: entry.path.clone(),
-                size: entry.size,
-                layer: entry.layer,
-                share: entry.share,
-            }));
-            list_ref.scroll_to_index(next_pos as u32, Percentage(0.5), px(0.0), false);
-        }
+        Some(pos)
     });
+    if let Some(pos) = next_pos {
+        sync_treemap_table_selection(rows, selected_path, state, Some(pos));
+    }
 }
 
-fn activate_treemap_table_row(
-    rows: Signal<Arc<Vec<TreemapTableRow>>>,
+fn activate_treemap_entry(
     selected_path: Signal<Option<String>>,
     state: &AppState,
     res: &Arc<DockerAnalyzeResult>,
-    fallback_idx: Option<usize>,
+    entry: TreemapTableRow,
 ) {
-    let entry = rows.with_untracked(|list| {
-        if let Some(sel) = selected_path.get_untracked()
-            && let Some(active) = list.iter().find(|r| r.path == sel)
-        {
-            return Some(active.clone());
-        }
-        fallback_idx.and_then(|idx| list.get(idx).cloned())
-    });
-    let Some(entry) = entry else {
-        return;
-    };
+    selected_path.set(Some(entry.path.clone()));
     if entry.is_dir {
         state.treemap_path.set(split_segments(&entry.path));
         state.treemap_hovered.set(None);
     } else {
         open_treemap_file(state, res, &entry.path, entry.layer);
+    }
+}
+
+fn activate_treemap_table_row(
+    rows: &Memo<Arc<Vec<TreemapTableRow>>>,
+    selected_path: Signal<Option<String>>,
+    state: &AppState,
+    res: &Arc<DockerAnalyzeResult>,
+    explicit_idx: Option<usize>,
+) {
+    let entry = rows.with_untracked(|list| {
+        if let Some(idx) = explicit_idx {
+            return list.get(idx).cloned();
+        }
+        selected_path
+            .get_untracked()
+            .and_then(|sel| list.iter().find(|r| r.path == sel).cloned())
+    });
+    if let Some(entry) = entry {
+        activate_treemap_entry(selected_path, state, res, entry);
     }
 }
 
@@ -620,13 +623,46 @@ fn treemap_table_list(
 ) -> impl IntoElement {
     let lang = state.lang;
     let selected_path = signal(None::<String>);
+    let sort = signal(None::<DataTableSort>);
     let table_focused = signal(false);
-    let list_ref = element_ref();
+    let table_ref = element_ref();
 
-    list_ref.on_focus_in(move || {
-        let _ = table_focused.try_set(true);
+    let focus_state = state.clone();
+    let sorted_rows = computed(move || {
+        let base = rows.get();
+        let Some(active) = sort.get() else {
+            return base;
+        };
+        let mut sorted = (*base).clone();
+        match active.key.as_str() {
+            "name" => sorted.sort_by(|a, b| a.name.cmp(&b.name)),
+            "layer" => {
+                sorted.sort_by(|a, b| a.layer.cmp(&b.layer).then_with(|| a.name.cmp(&b.name)))
+            }
+            "share" => sorted.sort_by(|a, b| {
+                a.share
+                    .total_cmp(&b.share)
+                    .then_with(|| a.name.cmp(&b.name))
+            }),
+            "size" => sorted.sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.name.cmp(&b.name))),
+            _ => {}
+        }
+        if active.direction == DataTableSortDirection::Descending {
+            sorted.reverse();
+        }
+        Arc::new(sorted)
     });
-    list_ref.on_focus_out(move || {
+
+    let focus_rows = sorted_rows;
+    table_ref.on_focus_in(move || {
+        let _ = table_focused.try_set(true);
+        if selected_path.get_untracked().is_none()
+            && focus_rows.with_untracked(|list| !list.is_empty())
+        {
+            sync_treemap_table_selection(&focus_rows, selected_path, &focus_state, Some(0));
+        }
+    });
+    table_ref.on_focus_out(move || {
         let _ = table_focused.try_set(false);
     });
 
@@ -643,310 +679,225 @@ fn treemap_table_list(
         if !table_active.get() {
             return;
         }
-        let nav_opts = KeyOptions {
-            when: When::NotEditing,
-            repeat: true,
-            for_focus: true,
-            ..Default::default()
-        };
-        let up_state = nav_state.clone();
-        let up_list = list_ref;
-        on_key_with("up", nav_opts, move |_| {
-            step_treemap_table_selection(rows, selected_path, &up_state, &up_list, -1);
-        });
-        let down_state = nav_state.clone();
-        let down_list = list_ref;
-        on_key_with("down", nav_opts, move |_| {
-            step_treemap_table_selection(rows, selected_path, &down_state, &down_list, 1);
-        });
         let act_opts = KeyOptions {
             when: When::NotEditing,
             repeat: false,
             for_focus: true,
+            over_focused: OverFocused::Always,
             ..Default::default()
         };
-        let enter_state = nav_state.clone();
-        let enter_res = nav_res.clone();
-        on_key_with("enter", act_opts, move |_| {
-            activate_treemap_table_row(rows, selected_path, &enter_state, &enter_res, None);
-        });
         let space_state = nav_state.clone();
         let space_res = nav_res.clone();
         on_key_with("space", act_opts, move |_| {
-            activate_treemap_table_row(rows, selected_path, &space_state, &space_res, None);
+            activate_treemap_table_row(&sorted_rows, selected_path, &space_state, &space_res, None);
         });
         if is_terminal() {
-            for (key, delta) in [("j", 1_isize), ("k", -1), ("pagedown", 10), ("pageup", -10)] {
+            let nav_opts = KeyOptions {
+                when: When::NotEditing,
+                repeat: true,
+                for_focus: true,
+                ..Default::default()
+            };
+            for (key, delta) in [("j", 1_isize), ("k", -1)] {
                 let s = nav_state.clone();
-                let list = list_ref;
                 on_key_with(key, nav_opts, move |_| {
-                    step_treemap_table_selection(rows, selected_path, &s, &list, delta);
-                });
-            }
-            for (key, to_end) in [("home", false), ("end", true)] {
-                let s = nav_state.clone();
-                let list = list_ref;
-                on_key_with(key, nav_opts, move |_| {
-                    jump_treemap_table_selection(rows, selected_path, &s, &list, to_end);
+                    step_treemap_table_selection(&sorted_rows, selected_path, &s, delta);
                 });
             }
         }
     });
 
-    let terminal = is_terminal();
+    let table_rows = computed(move || {
+        sorted_rows.with(|list| {
+            DataTableRows::new(list.len())
+                .texts("name", list.iter().map(|r| r.name.as_str()))
+                .texts(
+                    "layer",
+                    list.iter().map(|r| {
+                        r.layer
+                            .map_or_else(|| "—".to_owned(), |l| format!("L{}", l + 1))
+                    }),
+                )
+                .texts(
+                    "share",
+                    list.iter().map(|r| format!("{:.1}%", r.share * 100.0)),
+                )
+                .texts("size", list.iter().map(|r| format_bytes(r.size)))
+        })
+    });
+
+    let table_selection = computed(move || {
+        let sel = selected_path.get()?;
+        sorted_rows.with(|list| {
+            list.iter()
+                .position(|row| row.path == sel)
+                .map(|idx| data_table_row_selection(idx as u32))
+        })
+    });
+
+    let sel_state = state.clone();
+    let press_state = state.clone();
+    let press_res = res.clone();
+    let act_state = state.clone();
+    let act_res = res;
+    let cell_state = state;
+
     view()
+        .element_ref(&table_ref)
         .flex_1()
         .min_w(px(0.0))
         .min_h(px(0.0))
-        .overflow_hidden()
         .flex_col()
         .child(
-            view()
+            ui_data_table("Treemap contents table")
+                .flex_1()
+                .min_h(px(0.0))
                 .w_full()
-                .h(if terminal { px(16.0) } else { px(28.0) })
-                .flex_row()
-                .items_center()
-                .gap(if terminal { px(4.0) } else { px(12.0) })
-                .px(if terminal { px(4.0) } else { px(16.0) })
-                .bg(move || theme().muted)
-                .border_b_1()
-                .border_color(move || theme().border)
-                .child(
-                    text(move || t(lang.get(), "treemap.col_name"))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(
-                    text(move || t(lang.get(), "treemap.col_layer"))
-                        .w(px(72.0))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(
-                    text(move || t(lang.get(), "treemap.col_share"))
-                        .w(px(120.0))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_right()
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(
-                    text(move || t(lang.get(), "treemap.col_size"))
-                        .w(px(88.0))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_right()
-                        .text_color(move || theme().muted_foreground),
-                ),
-        )
-        .child(
-            list(
-                move || rows.with(|list| list.len()),
-                move |at| {
-                    let click_state = state.clone();
-                    let click_res = res.clone();
-                    let focus_state = state.clone();
-                    let key_state = state.clone();
-                    let key_res = res.clone();
-                    let hover_state = state.clone();
+                .columns(move || {
+                    let cur_lang = lang.get();
+                    let mut c_name = ui_data_column("name", t(cur_lang, "treemap.col_name"));
+                    c_name.min_width = Some(px(140.0));
+                    c_name.grow = Some(1.0);
+                    c_name.sortable = true;
 
-                    view()
-                        .w_full()
-                        .min_h(if terminal { px(16.0) } else { px(32.0) })
-                        .flex_row()
-                        .items_center()
-                        .gap(if terminal { px(4.0) } else { px(12.0) })
-                        .px(if terminal { px(4.0) } else { px(16.0) })
-                        .border_b_1()
-                        .border_color(move || theme().border.opacity(0.45))
-                        .role(AccessibilityRole::Button)
-                        .focusable(true)
-                        .accessibility_state(move || {
-                            let cur =
-                                rows.with(|list| list.get(at.index()).map(|e| e.path.clone()));
-                            let is_sel = cur.is_some() && cur == selected_path.get();
-                            AccessibilityState {
-                                selected: is_sel,
-                                ..AccessibilityState::default()
-                            }
-                        })
-                        .selected(|s| s.bg(surface_active))
-                        .bg(move || {
-                            let cur =
-                                rows.with(|list| list.get(at.index()).map(|e| e.path.clone()));
-                            if cur.is_some() && cur == selected_path.get() {
-                                surface_active()
+                    let mut c_layer = ui_data_column("layer", t(cur_lang, "treemap.col_layer"));
+                    c_layer.width = Some(px(80.0));
+                    c_layer.min_width = Some(px(64.0));
+                    c_layer.sortable = true;
+
+                    let mut c_share = ui_data_column("share", t(cur_lang, "treemap.col_share"));
+                    c_share.width = Some(px(132.0));
+                    c_share.min_width = Some(px(108.0));
+                    c_share.align = DataTableAlign::End;
+                    c_share.sortable = true;
+
+                    let mut c_size = ui_data_column("size", t(cur_lang, "treemap.col_size"));
+                    c_size.width = Some(px(96.0));
+                    c_size.min_width = Some(px(76.0));
+                    c_size.align = DataTableAlign::End;
+                    c_size.sortable = true;
+
+                    vec![c_name, c_layer, c_share, c_size]
+                })
+                .data(move || table_rows.get())
+                .sort(move || sort.get())
+                .selection(move || table_selection.get())
+                .on_sort_change(move |next: &Option<DataTableSort>| sort.set(next.clone()))
+                .on_column_press(move |press: &DataTableColumnPress| {
+                    let key = match press.column {
+                        0 => "name",
+                        1 => "layer",
+                        2 => "share",
+                        3 => "size",
+                        _ => return,
+                    };
+                    let next = sort.with_untracked(|cur| next_data_table_sort(cur.as_ref(), key));
+                    sort.set(next);
+                })
+                .on_selection_change(move |next: &Option<DataTableSelection>| {
+                    let idx = next.and_then(|s| s.row).map(|r| r as usize);
+                    sync_treemap_table_selection(&sorted_rows, selected_path, &sel_state, idx);
+                })
+                .on_row_press(move |press: &DataTablePress| {
+                    activate_treemap_table_row(
+                        &sorted_rows,
+                        selected_path,
+                        &press_state,
+                        &press_res,
+                        Some(press.row as usize),
+                    );
+                })
+                .on_row_activate(move |row: &u32| {
+                    activate_treemap_table_row(
+                        &sorted_rows,
+                        selected_path,
+                        &act_state,
+                        &act_res,
+                        Some(*row as usize),
+                    );
+                })
+                .render_cell(move |cell: &DataTableCell| {
+                    let entry =
+                        sorted_rows.with_untracked(|list| list.get(cell.row as usize).cloned());
+                    let hover_state = cell_state.clone();
+                    let hover_entry = entry.clone();
+
+                    let content: AnyElement = match (cell.key.as_str(), entry) {
+                        ("name", Some(item)) => {
+                            let icon = if item.is_dir {
+                                ui_icon(IconName::Folder, px(14.0), move || theme().primary)
+                                    .into_element()
                             } else {
-                                theme().background
-                            }
-                        })
-                        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-                        .hover(|s| s.bg(move || theme().accent))
-                        .on_focus(move || {
-                            if let Some(entry) =
-                                rows.with_untracked(|list| list.get(at.index()).cloned())
-                            {
-                                selected_path.set(Some(entry.path.clone()));
-                                focus_state.treemap_hovered.set(Some(TreemapHoverInfo {
-                                    name: entry.name,
-                                    path: entry.path,
-                                    size: entry.size,
-                                    layer: entry.layer,
-                                    share: entry.share,
-                                }));
-                            }
-                        })
-                        .on_mouse_enter(move |_: &MouseEvent| {
-                            if let Some(entry) = rows.with(|list| list.get(at.index()).cloned()) {
-                                hover_state.treemap_hovered.set(Some(TreemapHoverInfo {
-                                    name: entry.name,
-                                    path: entry.path,
-                                    size: entry.size,
-                                    layer: entry.layer,
-                                    share: entry.share,
-                                }));
-                            }
-                        })
-                        .on_key_down(move |ev: &KeyEvent| {
-                            if matches!(ev.key.as_str(), "Enter" | "Space" | " ") {
-                                activate_treemap_table_row(
-                                    rows,
-                                    selected_path,
-                                    &key_state,
-                                    &key_res,
-                                    Some(at.index()),
-                                );
-                            }
-                        })
-                        .on_press(move || {
-                            if let Some(entry) = rows.with(|list| list.get(at.index()).cloned()) {
-                                selected_path.set(Some(entry.path.clone()));
-                                if entry.is_dir {
-                                    click_state.treemap_path.set(split_segments(&entry.path));
-                                    click_state.treemap_hovered.set(None);
-                                } else {
-                                    open_treemap_file(
-                                        &click_state,
-                                        &click_res,
-                                        &entry.path,
-                                        entry.layer,
-                                    );
-                                }
-                            }
-                        })
-                        .child(
+                                ui_file_icon(classify_file_kind(&item.name, "", false), px(14.0))
+                                    .into_element()
+                            };
                             view()
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
-                                .child(dynamic(move || {
-                                    let meta = rows.with(|list| {
-                                        list.get(at.index()).map(|e| {
-                                            (e.is_dir, classify_file_kind(&e.name, "", false))
-                                        })
-                                    });
-                                    match meta {
-                                        Some((true, _)) => {
-                                            ui_icon(IconName::Folder, px(14.0), move || {
-                                                theme().primary
-                                            })
-                                            .into_element()
-                                        }
-                                        Some((false, kind)) => {
-                                            ui_file_icon(kind, px(14.0)).into_element()
-                                        }
-                                        None => {
-                                            ui_file_icon(FileKind::Generic, px(14.0)).into_element()
-                                        }
-                                    }
-                                }))
+                                .child(icon)
                                 .child(
-                                    text(move || {
-                                        rows.with(|list| {
-                                            list.get(at.index())
-                                                .map(|e| e.name.clone())
-                                                .unwrap_or_default()
-                                        })
-                                    })
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_xs()
-                                    .font_family(font_mono_family())
-                                    .number_of_lines(1)
-                                    .text_color(move || theme().foreground),
-                                ),
-                        )
-                        .child(view().w(px(72.0)).items_start().child(ui_badge(
-                            move || {
-                                let label = rows.with(|list| {
-                                    list.get(at.index())
-                                        .and_then(|e| e.layer)
-                                        .map_or_else(|| "—".to_owned(), |l| format!("L{}", l + 1))
-                                });
-                                SharedString::from(label)
-                            },
-                            BadgeTone::Neutral,
-                        )))
-                        .child(
+                                    text(item.name)
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_xs()
+                                        .font_family(font_mono_family())
+                                        .number_of_lines(1)
+                                        .text_color(move || theme().foreground),
+                                )
+                                .into_element()
+                        }
+                        ("layer", Some(item)) => {
+                            let label = item
+                                .layer
+                                .map_or_else(|| "—".to_owned(), |l| format!("L{}", l + 1));
                             view()
-                                .w(px(120.0))
-                                .flex_row()
-                                .items_center()
-                                .justify_end()
-                                .gap_2()
-                                .child(dynamic(move || {
-                                    let (share, color_slot) = rows.with(|list| {
-                                        list.get(at.index())
-                                            .map_or((0.0, 0), |e| (e.share, e.color_slot))
-                                    });
-                                    ui_treemap_size_bar(share, px(54.0), color_slot).into_element()
-                                }))
-                                .child(
-                                    text(move || {
-                                        rows.with(|list| {
-                                            list.get(at.index())
-                                                .map(|e| format!("{:.1}%", e.share * 100.0))
-                                                .unwrap_or_default()
-                                        })
-                                    })
+                                .items_start()
+                                .child(ui_badge(label, BadgeTone::Neutral))
+                                .into_element()
+                        }
+                        ("share", Some(item)) => view()
+                            .w_full()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(ui_treemap_size_bar(item.share, px(54.0), item.color_slot))
+                            .child(
+                                text(format!("{:.1}%", item.share * 100.0))
                                     .w(px(44.0))
                                     .text_xs()
                                     .font_family(font_mono_family())
                                     .tabular_nums()
                                     .text_right()
                                     .text_color(move || theme().muted_foreground),
-                                ),
-                        )
-                        .child(
-                            text(move || {
-                                rows.with(|list| {
-                                    list.get(at.index())
-                                        .map(|e| format_bytes(e.size))
-                                        .unwrap_or_default()
-                                })
-                            })
-                            .w(px(88.0))
+                            )
+                            .into_element(),
+                        ("size", Some(item)) => text(format_bytes(item.size))
+                            .w_full()
                             .text_xs()
                             .font_family(font_mono_family())
                             .tabular_nums()
                             .text_right()
-                            .text_color(move || theme().foreground),
-                        )
-                },
-            )
-            .element_ref(&list_ref)
-            .flex_1()
-            .min_h(px(0.0))
-            .estimated_item_size(if terminal { px(16.0) } else { px(32.0) })
-            .keys(move || {
-                rows.with(|list| list.iter().map(|c| c.path.clone()).collect::<Vec<String>>())
-            }),
+                            .text_color(move || theme().foreground)
+                            .into_element(),
+                        _ => view().into_element(),
+                    };
+
+                    view()
+                        .w_full()
+                        .h_full()
+                        .flex_row()
+                        .items_center()
+                        .on_mouse_enter(move |_: &MouseEvent| {
+                            if let Some(item) = &hover_entry {
+                                set_treemap_hovered_entry(&hover_state, item);
+                            }
+                        })
+                        .child(content)
+                }),
         )
 }
 
@@ -1334,21 +1285,38 @@ mod tests {
         app.wait_for_within("item-00.dat", Duration::from_secs(2))
             .expect("table rows rendered");
 
-        // Tab to row 0, then step Down with arrow key and confirm selected state updates.
+        // Tab into DataTable grid auto-selects row 0, then step Down with arrow key and confirm selected state updates.
         for _ in 0..16 {
             app.press_key("tab").expect("tab into treemap table");
-            if app.screen().selected("role:button[/item-00\\.dat/]") == Ok(true) {
+            if app.screen().selected("role:row[/item-00\\.dat/]") == Ok(true) {
                 break;
             }
         }
-        assert_eq!(
-            app.screen().selected("role:button[/item-00\\.dat/]"),
-            Ok(true)
-        );
+        assert_eq!(app.screen().selected("role:row[/item-00\\.dat/]"), Ok(true));
         app.press_key("down").expect("arrow down in treemap table");
         app.wait_until("second treemap row selected", Duration::from_secs(2), |s| {
-            s.selected("role:button[/item-01\\.dat/]") == Ok(true)
+            s.selected("role:row[/item-01\\.dat/]") == Ok(true)
         })
         .expect("item-01.dat selected via Down key");
+
+        // Click Name header twice to sort ascending then descending and verify row order flips cleanly.
+        app.press("Name")
+            .expect("sort treemap table by Name ascending");
+        app.press("Name")
+            .expect("sort treemap table by Name descending");
+        app.wait_until(
+            "descending Name sort orders item-89 before item-88",
+            Duration::from_secs(2),
+            |s| {
+                matches!(
+                    (
+                        s.layout("text:item-89.dat"),
+                        s.layout("text:item-88.dat"),
+                    ),
+                    (Ok(Some(top)), Ok(Some(next))) if top.bounds.origin.y.0 < next.bounds.origin.y.0
+                )
+            },
+        )
+        .expect("descending Name sort reordered rows");
     }
 }

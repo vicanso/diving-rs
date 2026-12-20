@@ -31,7 +31,10 @@ pub use controls::{
     ui_switch, ui_toggle, ui_toggle_group, ui_toolbar, ui_toolbar_group, ui_toolbar_separator,
 };
 pub use data::{
-    BadgeTone, FileOpKind, LayerOpcodeKind, ui_badge, ui_collapsible, ui_empty_state,
+    BadgeTone, DataTableAlign, DataTableCell, DataTableColumn, DataTableColumnPress,
+    DataTableElement, DataTableHandle, DataTablePress, DataTableRows, DataTableSelection,
+    DataTableSort, DataTableSortDirection, FileOpKind, LayerOpcodeKind, data_table_row_selection,
+    next_data_table_sort, ui_badge, ui_collapsible, ui_data_column, ui_data_table, ui_empty_state,
     ui_opcode_pill, ui_panel, ui_panel_titled, ui_progress_bar, ui_resizable_split, ui_separator,
     ui_size_bar, ui_skeleton, ui_status_badge, ui_table, ui_table_body, ui_table_cell,
     ui_table_head, ui_table_header, ui_table_row, ui_title_bar, ui_treemap_size_bar,
