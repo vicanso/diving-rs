@@ -352,6 +352,10 @@ pub struct ImageDiff {
     pub content_verified: bool,
     pub content_verified_files: usize,
     pub content_skipped_files: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_dockerfile: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target_dockerfile: String,
     /// Recommendations (by id) the target has and the base does not.
     pub new_recommendations: Vec<Recommendation>,
     /// Recommendations (by id) the base had and the target no longer does.
@@ -1248,6 +1252,8 @@ where
         content_verified,
         content_verified_files,
         content_skipped_files,
+        base_dockerfile: base.dockerfile.clone(),
+        target_dockerfile: target.dockerfile.clone(),
         new_recommendations: target
             .recommendations
             .iter()
@@ -2498,16 +2504,28 @@ mod tests {
         let base = DockerAnalyzeResult {
             name: "app:v1".into(),
             total_size: 100,
+            dockerfile: "FROM alpine:3.19\nCOPY server /app/\n".into(),
             ..Default::default()
         };
         let target = DockerAnalyzeResult {
             name: "app:v2".into(),
             total_size: 200,
+            dockerfile: "FROM alpine:3.20\nCOPY server /app/\nENV APP_ENV=prod\n".into(),
             ..Default::default()
         };
         let diff = diff_images(&base, &target);
+        assert_eq!(diff.base_dockerfile, base.dockerfile);
+        assert_eq!(diff.target_dockerfile, target.dockerfile);
         let encoded = to_string(&diff).unwrap();
         let decoded: ImageDiff = from_str(&encoded).unwrap();
         assert_eq!(decoded, diff);
+    }
+
+    #[test]
+    fn image_diff_defaults_missing_dockerfiles_on_legacy_json() {
+        let legacy: ImageDiff = from_str(r#"{"sizeDelta":42}"#).unwrap();
+        assert_eq!(legacy.size_delta, 42);
+        assert!(legacy.base_dockerfile.is_empty());
+        assert!(legacy.target_dockerfile.is_empty());
     }
 }

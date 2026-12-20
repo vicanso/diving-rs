@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 
 use crate::domain::{
     AppRoute, AppState, DiffErrorState, DiffFileTab, RegistryRetryTarget, SharedRef,
-    classify_layer_opcode, format_bytes,
+    classify_layer_opcode, format_bytes, format_dockerfile,
 };
 use crate::features::{arch_select_items, registry_auth_fix_button};
 use crate::i18n::{
@@ -20,13 +20,13 @@ use crate::i18n::{
     strip_inline_markdown, t, tf,
 };
 use crate::ui::{
-    BadgeTone, BannerTone, ButtonVariant, IconName, SelectItem, TabOption, UiSize,
-    apply_scroll_edge_fade_vertical, diverge_down, diverge_up, font_mono_family, info,
+    BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, SelectItem, TabOption, UiSize,
+    apply_scroll_edge_fade_vertical, diverge_down, diverge_up, font_mono_family, info, is_terminal,
     radius_control, radius_inset, surface_active, theme, typo_micro_label, ui_badge, ui_banner,
-    ui_button, ui_checkbox, ui_dialog, ui_empty_state, ui_field, ui_input, ui_opcode_pill,
-    ui_panel, ui_panel_titled, ui_select, ui_separator, ui_skeleton, ui_spinner, ui_table,
-    ui_table_body, ui_table_cell, ui_table_head, ui_table_header, ui_table_row, ui_tabs,
-    ui_tooltip,
+    ui_button, ui_checkbox, ui_dialog, ui_diff_viewer, ui_empty_state, ui_field, ui_input,
+    ui_opcode_pill, ui_panel, ui_panel_titled, ui_segmented, ui_select, ui_separator, ui_skeleton,
+    ui_spinner, ui_table, ui_table_body, ui_table_cell, ui_table_head, ui_table_header,
+    ui_table_row, ui_tabs, ui_tooltip,
 };
 
 const MINUS_SIGN: char = '−';
@@ -491,6 +491,11 @@ fn skip_reason_key(reason: BaseLayerSkipReason) -> &'static str {
 }
 
 fn render_diff_report(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement {
+    let has_dockerfile =
+        !diff.base_dockerfile.trim().is_empty() || !diff.target_dockerfile.trim().is_empty();
+    let df_state = state.clone();
+    let df_diff = Arc::clone(&diff);
+
     apply_scroll_edge_fade_vertical(scroll().flex_1()).child(
         view()
             .w_full()
@@ -500,6 +505,9 @@ fn render_diff_report(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement
             .child(summary_card(state.clone(), Arc::clone(&diff)))
             .child(config_runtime_panel(state.clone(), Arc::clone(&diff)))
             .child(layers_diff_panel(state.clone(), Arc::clone(&diff)))
+            .when(has_dockerfile, move |col| {
+                col.child(dockerfile_diff_panel(df_state, df_diff))
+            })
             .child(dir_changes_panel(state.clone(), Arc::clone(&diff)))
             .child(file_changes_panel(state.clone(), Arc::clone(&diff)))
             .child(recommendations_diff_panel(state, diff)),
@@ -1264,6 +1272,66 @@ fn layer_diff_column(
                         .text_color(move || theme().muted_foreground),
                 )
         }))
+}
+
+fn dockerfile_diff_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement {
+    let lang = state.lang;
+    let split = state.diff_dockerfile_split;
+    let terminal = is_terminal();
+    let base_df = format_dockerfile(&diff.base_dockerfile);
+    let target_df = format_dockerfile(&diff.target_dockerfile);
+    let identical = base_df == target_df;
+
+    let header_extra = (!identical).then(|| {
+        ui_segmented(
+            vec![
+                SegmentOption::new(false, move || {
+                    SharedString::from(t(lang.get(), "diff.dockerfile_layout_unified"))
+                }),
+                SegmentOption::new(true, move || {
+                    SharedString::from(t(lang.get(), "diff.dockerfile_layout_split"))
+                }),
+            ],
+            split,
+            UiSize::Sm,
+            t(lang.get_untracked(), "diff.dockerfile_layout_label"),
+            move |next| split.set(next),
+        )
+        .into_element()
+    });
+
+    let line_count = base_df.lines().count().max(target_df.lines().count());
+    let viewer_height = if terminal {
+        (line_count as f32 * 16.0 + 32.0).clamp(128.0, 240.0)
+    } else {
+        (line_count as f32 * 19.0 + 28.0).clamp(160.0, 360.0)
+    };
+
+    ui_panel_titled(
+        move || SharedString::from(t(lang.get(), "diff.dockerfile_section")),
+        header_extra,
+        if identical {
+            ui_empty_state(
+                IconName::Check,
+                move || SharedString::from(t(lang.get(), "diff.dockerfile_unchanged")),
+                "",
+                None,
+            )
+            .into_element()
+        } else {
+            view()
+                .w_full()
+                .h(px(viewer_height))
+                .flex_col()
+                .child(ui_diff_viewer(
+                    Some(SharedString::from(base_df)),
+                    Some(SharedString::from(target_df)),
+                    Some(SharedString::from("Dockerfile")),
+                    move || split.get(),
+                ))
+                .into_element()
+        },
+    )
 }
 
 fn dir_changes_panel(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement {
@@ -2490,5 +2558,169 @@ mod tests {
             .expect("space copies active item-001 path");
         app.wait_for_within("Copied: /usr/share/item-001.dat", Duration::from_secs(2))
             .expect("copied toast shown for item-001");
+    }
+
+    #[component]
+    fn DockerfileDiffHarness() -> impl IntoElement {
+        let state = AppState::new(DivingService::new());
+        state.route.set(AppRoute::Diff);
+        let diff = ImageDiff {
+            base: DiffSide {
+                name: "svc:v1".to_owned(),
+                arch: "amd64".to_owned(),
+                ..Default::default()
+            },
+            target: DiffSide {
+                name: "svc:v2".to_owned(),
+                arch: "amd64".to_owned(),
+                ..Default::default()
+            },
+            base_dockerfile: "FROM alpine:3.19\nCOPY app /usr/local/bin/app\n".to_owned(),
+            target_dockerfile:
+                "FROM alpine:3.20\nCOPY app /usr/local/bin/app\nENV APP_ENV=production\n".to_owned(),
+            ..Default::default()
+        };
+        state.diff_result.set(Some(SharedRef::new(diff)));
+        let lang_state = state.clone();
+        let identical_state = state.clone();
+
+        view()
+            .flex_col()
+            .flex_1()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(ui_button(
+                        "ToggleZH",
+                        ButtonVariant::Ghost,
+                        UiSize::Xs,
+                        None,
+                        false,
+                        false,
+                        move || lang_state.set_lang(UiLang::Zh),
+                    ))
+                    .child(ui_button(
+                        "SetIdentical",
+                        ButtonVariant::Ghost,
+                        UiSize::Xs,
+                        None,
+                        false,
+                        false,
+                        move || {
+                            let same = "FROM alpine:3.20\nCOPY app /usr/local/bin/app\n".to_owned();
+                            identical_state
+                                .diff_result
+                                .set(Some(SharedRef::new(ImageDiff {
+                                    base: DiffSide {
+                                        name: "svc:v1".to_owned(),
+                                        arch: "amd64".to_owned(),
+                                        ..Default::default()
+                                    },
+                                    target: DiffSide {
+                                        name: "svc:v2".to_owned(),
+                                        arch: "amd64".to_owned(),
+                                        ..Default::default()
+                                    },
+                                    base_dockerfile: same.clone(),
+                                    target_dockerfile: same,
+                                    ..Default::default()
+                                })));
+                        },
+                    )),
+            )
+            .child(diff_workspace(state))
+    }
+
+    #[test]
+    fn dockerfile_diff_panel_renders_and_toggles_split_unified_with_localization() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(1280.0), Points(900.0)),
+            ..EngineConfig::new(windowed_root::<DockerfileDiffHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start dockerfile diff harness");
+        app.wait_for_within("Dockerfile Diff", Duration::from_secs(3))
+            .expect("Dockerfile Diff panel rendered");
+        app.wait_for_within("id:diff-line:old:1", Duration::from_secs(3))
+            .expect("old Dockerfile line rendered");
+        app.wait_for_within("id:diff-line:new:1", Duration::from_secs(3))
+            .expect("new Dockerfile line rendered");
+
+        assert!(app.shows("Unified"));
+        assert!(app.shows("Split"));
+        assert!(app.shows("ENV APP_ENV=production"));
+
+        let split_old = app
+            .screen()
+            .layout("id:diff-line:old:1")
+            .expect("split old line 1 layout")
+            .expect("split old line 1 bounds");
+        let split_new = app
+            .screen()
+            .layout("id:diff-line:new:1")
+            .expect("split new line 1 layout")
+            .expect("split new line 1 bounds");
+        assert!(
+            split_new.bounds.origin.x.0 > split_old.bounds.origin.x.0,
+            "Split mode must place old and new columns side by side: old={:?} new={:?}",
+            split_old.bounds,
+            split_new.bounds
+        );
+
+        // Toggle to Unified layout and verify single-column stacked line layout.
+        app.press("Unified").expect("switch to Unified layout");
+        app.wait_until(
+            "Unified layout stacks old and new lines in one column",
+            Duration::from_secs(2),
+            |s| {
+                let Ok(Some(u_old)) = s.layout("id:diff-line:old:1") else {
+                    return false;
+                };
+                let Ok(Some(u_new)) = s.layout("id:diff-line:new:1") else {
+                    return false;
+                };
+                (u_new.bounds.origin.x.0 - u_old.bounds.origin.x.0).abs() < 2.0
+                    && u_new.bounds.origin.y.0 > u_old.bounds.origin.y.0
+            },
+        )
+        .expect("Unified layout switched live");
+
+        // Switch to ZH and confirm section title and layout options localize.
+        app.press("ToggleZH").expect("switch to ZH");
+        app.wait_for_within("Dockerfile 差异", Duration::from_secs(2))
+            .expect("ZH Dockerfile Diff title rendered");
+        assert!(app.shows("统一"));
+        assert!(app.shows("分栏"));
+
+        // Identical Dockerfiles display unchanged empty state without toggle.
+        app.press("SetIdentical")
+            .expect("switch to identical Dockerfiles");
+        app.wait_for_within("两镜像反推的 Dockerfile 完全一致。", Duration::from_secs(2))
+            .expect("ZH identical Dockerfile state shown");
+        assert!(!app.shows("统一"));
+    }
+
+    #[test]
+    fn dockerfile_diff_panel_renders_in_terminal_idiom() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Terminal,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(800.0), Points(480.0)),
+            ..EngineConfig::new(windowed_root::<DockerfileDiffHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start terminal dockerfile diff harness");
+        app.wait_for_within("Dockerfile Diff", Duration::from_secs(3))
+            .expect("Dockerfile Diff panel rendered in terminal");
+        app.wait_for_within("id:diff-line:old:1", Duration::from_secs(3))
+            .expect("old Dockerfile line rendered in terminal");
+        assert!(app.shows("ENV APP_ENV=production"));
     }
 }

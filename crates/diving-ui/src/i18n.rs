@@ -694,6 +694,23 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("diff.only_in_base", "Only in Base", "仅存在于基准镜像"),
     ("diff.only_in_target", "Only in Target", "仅存在于目标镜像"),
     (
+        "diff.dockerfile_section",
+        "Dockerfile Diff",
+        "Dockerfile 差异",
+    ),
+    (
+        "diff.dockerfile_layout_label",
+        "Dockerfile diff layout",
+        "Dockerfile 差异布局",
+    ),
+    ("diff.dockerfile_layout_unified", "Unified", "统一"),
+    ("diff.dockerfile_layout_split", "Split", "分栏"),
+    (
+        "diff.dockerfile_unchanged",
+        "Reconstructed Dockerfiles are identical.",
+        "两镜像反推的 Dockerfile 完全一致。",
+    ),
+    (
         "diff.dirs_section",
         "Where the Size Changed",
         "目录体积变化分布",

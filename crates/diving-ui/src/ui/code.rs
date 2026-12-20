@@ -158,11 +158,12 @@ pub fn ui_diff_viewer(
     old_value: impl IntoReactive<Option<SharedString>>,
     new_value: impl IntoReactive<Option<SharedString>>,
     language: impl IntoReactive<Option<SharedString>>,
-    split: bool,
+    split: impl IntoReactive<bool>,
 ) -> impl IntoElement {
     let old_value = old_value.into_reactive();
     let new_value = new_value.into_reactive();
     let language = language.into_reactive();
+    let split = split.into_reactive();
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -176,10 +177,12 @@ pub fn ui_diff_viewer(
                 .old_value(move || old_value.get())
                 .new_value(move || new_value.get())
                 .language(move || language.get())
-                .layout(if split {
-                    DiffLayout::Split
-                } else {
-                    DiffLayout::Unified
+                .layout(move || {
+                    if split.get() {
+                        DiffLayout::Split
+                    } else {
+                        DiffLayout::Unified
+                    }
                 })
                 .font_family(font_mono_family())
                 .font_size(px(12.0))
