@@ -4,7 +4,7 @@ use nsh_base::{Theme, theme, tokens_of};
 use nsh_core::element::StyleRefinement;
 use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
-use nsh_core::{FadingEdge, GlassEffect};
+use nsh_core::{FadingEdge, GlassEffect, WindowsBackdrop, WindowsBackdropMaterial};
 
 use crate::domain::{AppState, FileKind};
 use crate::i18n::UiLang;
@@ -159,6 +159,40 @@ pub fn frosted_popover_style(s: StyleRefinement) -> StyleRefinement {
             .border_color(move || theme().border)
             .border_t_color(specular_edge)
     }
+}
+
+fn macos_popup_props(material: MacOsBackdropMaterial) -> MacOsViewProps {
+    if is_terminal() {
+        return MacOsViewProps::default();
+    }
+    let mut backdrop = MacOsBackdrop::default();
+    backdrop.material = material;
+    backdrop.blending = MacOsBackdropBlending::BehindWindow;
+    backdrop.state = MacOsBackdropState::Active;
+    MacOsViewProps::default().backdrop(backdrop)
+}
+
+/// Native macOS menu backdrop props (`Menu` material, `BehindWindow` blending) for `Menu` and
+/// `ContextMenu` popups; returns empty props on `Idiom::Terminal`.
+pub fn macos_menu_popup_props() -> MacOsViewProps {
+    macos_popup_props(MacOsBackdropMaterial::Menu)
+}
+
+/// Native macOS popover backdrop props (`Popover` material, `BehindWindow` blending) for
+/// `Popover` and `Select` popups; returns empty props on `Idiom::Terminal`.
+pub fn macos_popover_popup_props() -> MacOsViewProps {
+    macos_popup_props(MacOsBackdropMaterial::Popover)
+}
+
+/// Native Windows blur backdrop props (`WindowsBackdropMaterial::Blur`) for desktop popups;
+/// returns empty props on `Idiom::Terminal`.
+pub fn windows_popup_props() -> WindowsViewProps {
+    if is_terminal() {
+        return WindowsViewProps::default();
+    }
+    let mut backdrop = WindowsBackdrop::default();
+    backdrop.material = WindowsBackdropMaterial::Blur;
+    WindowsViewProps::default().backdrop(backdrop)
 }
 
 /// Applies structural sidebar translucent material (heavier/darker chrome without `GlassEffect`
@@ -402,11 +436,12 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use nsh_core::{Effects, MountItem, NodeId, ScrollBehavior};
+    use nsh_core::{Effects, MountItem, NodeId, ScrollBehavior, ViewStyle};
     use nsh_engine::{EngineConfig, Environment, Os, Root};
     use nsh_testing::{Screen, start};
 
     use super::*;
+    use crate::ui::overlay::{ui_menu, ui_menu_item, ui_popover_controlled};
 
     fn srgb_to_linear(channel: f32) -> f32 {
         if channel <= 0.04045 {
@@ -820,5 +855,93 @@ mod tests {
         );
         assert!(terminal.vertical_effects.is_none());
         assert!(terminal.horizontal_effects.is_none());
+    }
+
+    #[component]
+    fn PopupBackdropHarness() -> impl IntoElement {
+        let popover_open = signal(true);
+        view()
+            .flex_1()
+            .child(
+                ui_menu(text("Menu Trigger"))
+                    .default_open(true)
+                    .child(ui_menu_item("Menu Item", None, None, false, || {})),
+            )
+            .child(ui_popover_controlled(
+                popover_open,
+                Align::Start,
+                text("Popover Trigger"),
+                || view().child(text("Popover Body")).into_element(),
+            ))
+    }
+
+    fn capture_popup_styles(idiom: Idiom) -> Vec<ViewStyle> {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(800.0), Points(600.0)),
+            ..EngineConfig::new(Root::of::<PopupBackdropHarness>().tokens(app_tokens()))
+        };
+        let (_engine, batches) = start(config).expect("start popup backdrop harness");
+        let mut screen = Screen::default();
+        let mut styles: HashMap<NodeId, ViewStyle> = HashMap::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+
+        while !(screen.shows("Menu Item") && screen.shows("Popover Body")) {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .expect("timed out waiting for PopupBackdropHarness mount");
+            let batch = batches
+                .recv_timeout(remaining)
+                .expect("receive mount batch for PopupBackdropHarness");
+            for item in &batch.items {
+                if let MountItem::ViewStyle { id, style } = item {
+                    styles.insert(*id, (**style).clone());
+                }
+            }
+            screen.apply(&batch);
+        }
+
+        styles.into_values().collect()
+    }
+
+    #[test]
+    fn popup_backdrop_helpers_wire_native_materials_on_desktop_and_noop_in_terminal() {
+        let mut expected_menu = MacOsBackdrop::default();
+        expected_menu.material = MacOsBackdropMaterial::Menu;
+        expected_menu.blending = MacOsBackdropBlending::BehindWindow;
+        expected_menu.state = MacOsBackdropState::Active;
+
+        let mut expected_popover = MacOsBackdrop::default();
+        expected_popover.material = MacOsBackdropMaterial::Popover;
+        expected_popover.blending = MacOsBackdropBlending::BehindWindow;
+        expected_popover.state = MacOsBackdropState::Active;
+
+        let mut expected_windows = WindowsBackdrop::default();
+        expected_windows.material = WindowsBackdropMaterial::Blur;
+
+        let desktop_styles = capture_popup_styles(Idiom::Desktop);
+        assert!(desktop_styles.iter().any(|style| {
+            style.macos_backdrop == Some(expected_menu)
+                && style.windows_backdrop == Some(expected_windows)
+                && style.glass_effect == GlassEffect::Regular
+        }));
+        assert!(desktop_styles.iter().any(|style| {
+            style.macos_backdrop == Some(expected_popover)
+                && style.windows_backdrop == Some(expected_windows)
+                && style.glass_effect == GlassEffect::Regular
+        }));
+
+        let terminal_styles = capture_popup_styles(Idiom::Terminal);
+        assert!(
+            terminal_styles
+                .iter()
+                .all(|style| style.macos_backdrop.is_none()
+                    && style.windows_backdrop.is_none()
+                    && style.glass_effect == GlassEffect::None)
+        );
     }
 }

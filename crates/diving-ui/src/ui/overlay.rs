@@ -27,8 +27,9 @@ use crate::ui::motion::{
 use crate::ui::theme::{
     ambient_lang_signal, apply_frosted_sheet_surface, backdrop_scrim, border_strong, danger,
     danger_soft, font_mono_family, frosted_popover_style, info, info_soft, is_terminal,
-    localized_ui_label, popover_glass, radius_control, radius_inset, radius_lg, specular_edge,
-    success, success_soft, warning, warning_soft,
+    localized_ui_label, macos_menu_popup_props, macos_popover_popup_props, popover_glass,
+    radius_control, radius_inset, radius_lg, specular_edge, success, success_soft, warning,
+    warning_soft, windows_popup_props,
 };
 use crate::ui::typography::{typo_heading, typo_micro_label, typo_section_label};
 
@@ -141,6 +142,8 @@ pub fn ui_menu(trigger: impl IntoElement) -> MenuElement {
     menu()
         .offset(px(4.0))
         .popup_style(|s| popup_surface(s).origin_top_left())
+        .popup_macos(macos_menu_popup_props())
+        .popup_windows(windows_popup_props())
         .popup_starting_style(|s| anchored_popup_edge(s, -4.0))
         .popup_ending_style(|s| anchored_popup_edge(s, -4.0))
         .backdrop_style(|s| s.bg(|| AdaptiveColor::from(backdrop_scrim())))
@@ -169,6 +172,8 @@ pub fn ui_context_menu(
 
     context_menu()
         .popup_style(|s| popup_surface(s).origin_top_left())
+        .popup_macos(macos_menu_popup_props())
+        .popup_windows(windows_popup_props())
         .popup_starting_style(|s| anchored_popup_edge(s, 0.0))
         .popup_ending_style(|s| anchored_popup_edge(s, 0.0))
         .backdrop_style(|s| s.bg(|| AdaptiveColor::from(backdrop_scrim())))
@@ -348,6 +353,8 @@ pub fn ui_popover(
         .offset(px(6.0))
         .margin(px(8.0))
         .popup_style(|s| popover_origin(popup_surface(s), Align::Center))
+        .popup_macos(macos_popover_popup_props())
+        .popup_windows(windows_popup_props())
         .popup_starting_style(|s| anchored_popup_edge(s, -4.0))
         .popup_ending_style(|s| anchored_popup_edge(s, -4.0))
         .trigger(trigger)
@@ -372,6 +379,8 @@ pub fn ui_popover_controlled(
         .offset(px(6.0))
         .margin(px(8.0))
         .popup_style(move |s| popover_origin(popup_surface(s), align))
+        .popup_macos(macos_popover_popup_props())
+        .popup_windows(windows_popup_props())
         .popup_starting_style(|s| anchored_popup_edge(s, -4.0))
         .popup_ending_style(|s| anchored_popup_edge(s, -4.0))
         .on_open_change(move |event: &PopoverEvent| {

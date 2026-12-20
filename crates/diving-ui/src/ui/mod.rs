@@ -62,10 +62,10 @@ pub use theme::{
     apply_frosted_sidebar, apply_scroll_edge_fade_horizontal_end, apply_scroll_edge_fade_vertical,
     border_strong, danger, danger_soft, diverge_down, diverge_up, file_kind_color,
     font_mono_family, frosted_popover_style, header_glass, info, info_soft, is_terminal,
-    popover_glass, radius_control, radius_inset, radius_lg, register_fonts, sheet_glass,
-    sidebar_glass, specular_edge, success, success_soft, surface_active, surface_elevated,
-    surface_subtle, switch_thumb, switch_track, text_tertiary, treemap_ink, treemap_slot, warning,
-    warning_soft,
+    macos_menu_popup_props, macos_popover_popup_props, popover_glass, radius_control, radius_inset,
+    radius_lg, register_fonts, sheet_glass, sidebar_glass, specular_edge, success, success_soft,
+    surface_active, surface_elevated, surface_subtle, switch_thumb, switch_track, text_tertiary,
+    treemap_ink, treemap_slot, warning, warning_soft, windows_popup_props,
 };
 pub use typography::{
     typo_body, typo_display, typo_heading, typo_micro_label, typo_mono_data, typo_section_label,

@@ -18,8 +18,9 @@ use crate::ui::motion::{
 };
 use crate::ui::overlay::popup_surface;
 use crate::ui::theme::{
-    border_strong, is_terminal, radius_control, radius_inset, secondary_hover, specular_edge,
-    surface_elevated, switch_thumb, switch_track,
+    border_strong, is_terminal, macos_popover_popup_props, radius_control, radius_inset,
+    secondary_hover, specular_edge, surface_elevated, switch_thumb, switch_track,
+    windows_popup_props,
 };
 use crate::ui::typography::typo_micro_label;
 
@@ -224,6 +225,8 @@ fn build_select<M>(
         .on_change(move |next: &Option<SharedString>| on_change(next.clone()))
         .offset(px(4.0))
         .popup_style(|s| popup_surface(s).origin_top())
+        .popup_macos(macos_popover_popup_props())
+        .popup_windows(windows_popup_props())
         .popup_starting_style(|s| {
             s.opacity(0.0).style_when(
                 move || !reduce_motion(),
@@ -447,4 +450,119 @@ pub fn ui_toolbar_separator() -> impl IntoElement {
     toolbar_separator().when(!is_terminal(), |s| {
         s.w(px(1.0)).h(px(18.0)).mx_0p5().bg(move || theme().border)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+
+    use nsh_core::{
+        GlassEffect, MountItem, NodeId, ViewStyle, WindowsBackdrop, WindowsBackdropMaterial,
+    };
+    use nsh_engine::{EngineConfig, Environment, Idiom, Os, Root};
+    use nsh_testing::{Screen, start};
+
+    use super::*;
+    use crate::ui::app_tokens;
+
+    #[component]
+    fn SelectBackdropHarness() -> impl IntoElement {
+        let selected = signal(Some(SharedString::from("amd64")));
+        view().flex_1().child(ui_select(
+            vec![
+                SelectItem::new("amd64", "linux/amd64"),
+                SelectItem::new("arm64", "linux/arm64"),
+            ],
+            selected,
+            "Select arch",
+            "Architecture selector",
+            UiSize::Md,
+            false,
+            move |next| selected.set(next),
+        ))
+    }
+
+    fn capture_open_select_styles(idiom: Idiom) -> Vec<ViewStyle> {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(800.0), Points(600.0)),
+            ..EngineConfig::new(Root::of::<SelectBackdropHarness>().tokens(app_tokens()))
+        };
+        let (engine, batches) = start(config).expect("start select backdrop harness");
+        let mut screen = Screen::default();
+        let mut styles: HashMap<NodeId, ViewStyle> = HashMap::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+
+        while !screen.shows("linux/amd64") {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .expect("timed out waiting for SelectBackdropHarness mount");
+            let batch = batches
+                .recv_timeout(remaining)
+                .expect("receive initial mount batch");
+            for item in &batch.items {
+                if let MountItem::ViewStyle { id, style } = item {
+                    styles.insert(*id, (**style).clone());
+                }
+            }
+            screen.apply(&batch);
+        }
+
+        let trigger = screen
+            .press_target("label:Architecture selector")
+            .expect("resolve select press target")
+            .expect("select trigger has press target");
+        engine
+            .control()
+            .dispatch_event(trigger, EventKind::Press, EventPayload::None);
+
+        while !screen.shows("linux/arm64") {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .expect("timed out waiting for Select popup mount");
+            let batch = batches
+                .recv_timeout(remaining)
+                .expect("receive popup mount batch");
+            for item in &batch.items {
+                if let MountItem::ViewStyle { id, style } = item {
+                    styles.insert(*id, (**style).clone());
+                }
+            }
+            screen.apply(&batch);
+        }
+
+        styles.into_values().collect()
+    }
+
+    #[test]
+    fn select_popup_wires_native_backdrops_on_desktop_and_noops_in_terminal() {
+        let mut expected_macos = MacOsBackdrop::default();
+        expected_macos.material = MacOsBackdropMaterial::Popover;
+        expected_macos.blending = MacOsBackdropBlending::BehindWindow;
+        expected_macos.state = MacOsBackdropState::Active;
+
+        let mut expected_windows = WindowsBackdrop::default();
+        expected_windows.material = WindowsBackdropMaterial::Blur;
+
+        let desktop_styles = capture_open_select_styles(Idiom::Desktop);
+        assert!(desktop_styles.iter().any(|style| {
+            style.macos_backdrop == Some(expected_macos)
+                && style.windows_backdrop == Some(expected_windows)
+                && style.glass_effect == GlassEffect::Regular
+        }));
+
+        let terminal_styles = capture_open_select_styles(Idiom::Terminal);
+        assert!(
+            terminal_styles
+                .iter()
+                .all(|style| style.macos_backdrop.is_none()
+                    && style.windows_backdrop.is_none()
+                    && style.glass_effect == GlassEffect::None)
+        );
+    }
 }
