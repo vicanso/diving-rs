@@ -8,6 +8,7 @@ use crate::ui::theme::{file_kind_color, is_terminal};
 
 const INFO_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>"#;
 const LOADER_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>"#;
+const MINUS_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"#;
 
 /// Identifiers for every UI icon bundled in `app/assets/icons/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub enum IconName {
     Filter,
     Eye,
     PanelLeft,
+    Minus,
     Plus,
     SortOrder,
     Trash,
@@ -112,6 +114,7 @@ impl IconName {
             Self::Filter => include_str!("../../assets/icons/filter.svg"),
             Self::Eye => include_str!("../../assets/icons/eye.svg"),
             Self::PanelLeft => include_str!("../../assets/icons/panel-left.svg"),
+            Self::Minus => MINUS_SVG,
             Self::Plus => include_str!("../../assets/icons/plus.svg"),
             Self::SortOrder => include_str!("../../assets/icons/sort-order.svg"),
             Self::Trash => include_str!("../../assets/icons/trash.svg"),
@@ -167,6 +170,7 @@ impl IconName {
             Self::Filter => "~",
             Self::Eye => "o",
             Self::PanelLeft => "│",
+            Self::Minus => "-",
             Self::Plus => "+",
             Self::SortOrder => "↕",
             Self::Trash => "×",

@@ -27,8 +27,8 @@ pub use code::{
     ui_image_stage, ui_structured_viewer,
 };
 pub use controls::{
-    SegmentOption, ui_borderless_select, ui_checkbox, ui_segmented, ui_select, ui_switch,
-    ui_toggle, ui_toggle_group, ui_toolbar, ui_toolbar_group, ui_toolbar_separator,
+    SegmentOption, ui_borderless_select, ui_checkbox, ui_number_input, ui_segmented, ui_select,
+    ui_switch, ui_toggle, ui_toggle_group, ui_toolbar, ui_toolbar_group, ui_toolbar_separator,
 };
 pub use data::{
     BadgeTone, FileOpKind, LayerOpcodeKind, ui_badge, ui_collapsible, ui_empty_state,

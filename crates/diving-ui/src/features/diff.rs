@@ -24,9 +24,9 @@ use crate::ui::{
     apply_scroll_edge_fade_vertical, diverge_down, diverge_up, font_mono_family, info, is_terminal,
     radius_control, radius_inset, surface_active, theme, typo_micro_label, ui_badge, ui_banner,
     ui_button, ui_checkbox, ui_dialog, ui_diff_viewer, ui_empty_state, ui_field, ui_input,
-    ui_opcode_pill, ui_panel, ui_panel_titled, ui_segmented, ui_select, ui_separator, ui_skeleton,
-    ui_spinner, ui_table, ui_table_body, ui_table_cell, ui_table_head, ui_table_header,
-    ui_table_row, ui_tabs, ui_tooltip,
+    ui_number_input, ui_opcode_pill, ui_panel, ui_panel_titled, ui_segmented, ui_select,
+    ui_separator, ui_skeleton, ui_spinner, ui_table, ui_table_body, ui_table_cell, ui_table_head,
+    ui_table_header, ui_table_row, ui_tabs, ui_tooltip,
 };
 
 const MINUS_SIGN: char = '−';
@@ -445,39 +445,48 @@ fn diff_error_view(state: AppState, err: DiffErrorState) -> impl IntoElement {
     )
 }
 
-fn base_layer_mode_key(mode: BaseLayerMode) -> String {
+const MAX_SKIP_BASE_LAYERS: usize = 99;
+
+fn base_layer_mode_key(mode: BaseLayerMode) -> &'static str {
     match mode {
-        BaseLayerMode::Auto => "auto".to_owned(),
-        BaseLayerMode::ForceAuto => "forceAuto".to_owned(),
-        BaseLayerMode::Off => "off".to_owned(),
-        BaseLayerMode::Skip(n) => format!("skip:{n}"),
+        BaseLayerMode::Auto => "auto",
+        BaseLayerMode::ForceAuto => "forceAuto",
+        BaseLayerMode::Off => "off",
+        BaseLayerMode::Skip(_) => "skip",
     }
 }
 
-fn parse_base_layer_mode_key(key: Option<&str>) -> BaseLayerMode {
+fn parse_base_layer_mode_key(key: Option<&str>, current: BaseLayerMode) -> BaseLayerMode {
     match key.unwrap_or("auto") {
         "forceAuto" => BaseLayerMode::ForceAuto,
         "off" => BaseLayerMode::Off,
+        "skip" => match current {
+            BaseLayerMode::Skip(n) if n > 0 => BaseLayerMode::Skip(n),
+            _ => BaseLayerMode::Skip(1),
+        },
         other => other
             .strip_prefix("skip:")
             .and_then(|n| n.parse::<usize>().ok())
+            .filter(|&n| n > 0)
             .map_or(BaseLayerMode::Auto, BaseLayerMode::Skip),
     }
 }
 
+fn parse_skip_layer_count(value: Option<f64>) -> Option<usize> {
+    let n = value?;
+    if !n.is_finite() || n.fract() != 0.0 || !(1.0..=(MAX_SKIP_BASE_LAYERS as f64)).contains(&n) {
+        return None;
+    }
+    Some(n as usize)
+}
+
 fn base_layer_mode_items(lang: UiLang) -> Vec<SelectItem> {
-    let mut items = vec![
+    vec![
         SelectItem::new("auto", t(lang, "diff.mode_auto")),
         SelectItem::new("forceAuto", t(lang, "diff.mode_force")),
         SelectItem::new("off", t(lang, "diff.mode_off")),
-    ];
-    for n in 1..=5 {
-        items.push(SelectItem::new(
-            format!("skip:{n}"),
-            tf(lang, "diff.mode_skip_n", &[&n.to_string()]),
-        ));
-    }
-    items
+        SelectItem::new("skip", t(lang, "diff.mode_skip")),
+    ]
 }
 
 fn skip_reason_key(reason: BaseLayerSkipReason) -> &'static str {
@@ -598,9 +607,13 @@ fn summary_card(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(move || theme().muted_foreground),
                     )
-                    .child(
+                    .child({
+                        let select_state = mode_state.clone();
+                        let num_change_state = mode_state.clone();
+                        let num_submit_state = mode_state;
                         view()
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
                             .child(view().w(px(230.0)).child(ui_select(
@@ -615,15 +628,54 @@ fn summary_card(state: AppState, diff: Arc<ImageDiff>) -> impl IntoElement {
                                 move |selected| {
                                     let next = parse_base_layer_mode_key(
                                         selected.as_ref().map(|s| s.as_str()),
+                                        mode_sig.get_untracked(),
                                     );
-                                    mode_state.set_diff_base_layer_mode(next);
+                                    select_state.set_diff_base_layer_mode(next);
                                 },
                             )))
                             .child(when(
+                                move || matches!(mode_sig.get(), BaseLayerMode::Skip(_)),
+                                move || {
+                                    let on_change_state = num_change_state.clone();
+                                    let on_submit_state = num_submit_state.clone();
+                                    ui_number_input(
+                                        move || match mode_sig.get() {
+                                            BaseLayerMode::Skip(n) => Some(n.max(1) as f64),
+                                            _ => None,
+                                        },
+                                        Some(1.0),
+                                        Some(MAX_SKIP_BASE_LAYERS as f64),
+                                        1.0,
+                                        move || {
+                                            SharedString::from(t(
+                                                lang.get(),
+                                                "diff.skip_count_label",
+                                            ))
+                                        },
+                                        UiSize::Sm,
+                                        false,
+                                        move |next| {
+                                            if let Some(n) = parse_skip_layer_count(next) {
+                                                on_change_state.set_diff_base_layer_mode(
+                                                    BaseLayerMode::Skip(n),
+                                                );
+                                            }
+                                        },
+                                        move |next| {
+                                            if let Some(n) = parse_skip_layer_count(next) {
+                                                on_submit_state.set_diff_base_layer_mode(
+                                                    BaseLayerMode::Skip(n),
+                                                );
+                                            }
+                                        },
+                                    )
+                                },
+                            ))
+                            .child(when(
                                 move || recomputing_sig.get(),
                                 move || ui_spinner(px(14.0), move || theme().primary),
-                            )),
-                    ),
+                            ))
+                    }),
             )
             .child(
                 view()
@@ -2098,7 +2150,7 @@ mod tests {
         ParitySummary, Recommendation, RuntimeDiff, ScalarChange,
     };
     use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Size};
-    use nsh_testing::{Headless, windowed_root};
+    use nsh_testing::{Headless, windowed_root, windowed_root_with};
 
     use super::*;
     use crate::domain::{AppRoute, DivingService};
@@ -2722,5 +2774,195 @@ mod tests {
         app.wait_for_within("id:diff-line:old:1", Duration::from_secs(3))
             .expect("old Dockerfile line rendered in terminal");
         assert!(app.shows("ENV APP_ENV=production"));
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct BaseLayerSkipHarnessProps {
+        initial_skip: u32,
+    }
+
+    #[component]
+    fn BaseLayerSkipHarness(props: BaseLayerSkipHarnessProps) -> impl IntoElement {
+        let state = AppState::new(DivingService::new());
+        state.route.set(AppRoute::Diff);
+        let initial_mode = if props.initial_skip == 0 {
+            BaseLayerMode::Auto
+        } else {
+            BaseLayerMode::Skip(props.initial_skip as usize)
+        };
+        state.diff_base_layer_mode.set(initial_mode);
+        let diff = ImageDiff {
+            base: DiffSide {
+                name: "base:v1".to_owned(),
+                arch: "amd64".to_owned(),
+                total_size: 10_000,
+                size: 5_000,
+                layer_count: 15,
+                file_count: 10,
+                ..Default::default()
+            },
+            target: DiffSide {
+                name: "target:v2".to_owned(),
+                arch: "amd64".to_owned(),
+                total_size: 12_000,
+                size: 6_000,
+                layer_count: 15,
+                file_count: 12,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        state.diff_result.set(Some(SharedRef::new(diff)));
+        let mode_sig = state.diff_base_layer_mode;
+        let zh_state = state.clone();
+
+        view()
+            .flex_col()
+            .flex_1()
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(text(move || format!("Mode={:?}", mode_sig.get())))
+                    .child(ui_button(
+                        "ToggleZH",
+                        ButtonVariant::Ghost,
+                        UiSize::Xs,
+                        None,
+                        false,
+                        false,
+                        move || zh_state.set_lang(UiLang::Zh),
+                    )),
+            )
+            .child(diff_workspace(state))
+    }
+
+    #[test]
+    fn base_layer_mode_key_and_count_helpers_handle_arbitrary_skip_counts() {
+        assert_eq!(base_layer_mode_key(BaseLayerMode::Skip(12)), "skip");
+        assert_eq!(
+            parse_base_layer_mode_key(Some("skip"), BaseLayerMode::Auto),
+            BaseLayerMode::Skip(1)
+        );
+        assert_eq!(
+            parse_base_layer_mode_key(Some("skip"), BaseLayerMode::Skip(12)),
+            BaseLayerMode::Skip(12)
+        );
+        assert_eq!(
+            parse_base_layer_mode_key(Some("skip:8"), BaseLayerMode::Auto),
+            BaseLayerMode::Skip(8)
+        );
+        assert_eq!(parse_skip_layer_count(None), None);
+        assert_eq!(parse_skip_layer_count(Some(0.0)), None);
+        assert_eq!(parse_skip_layer_count(Some(1.5)), None);
+        assert_eq!(parse_skip_layer_count(Some(12.0)), Some(12));
+        assert_eq!(parse_skip_layer_count(Some(100.0)), None);
+    }
+
+    #[test]
+    fn diff_base_layer_skip_supports_arbitrary_count_and_localizes() {
+        let root = windowed_root_with::<BaseLayerSkipHarness>(|| BaseLayerSkipHarnessProps {
+            initial_skip: 0,
+        })
+        .tokens(app_tokens());
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(1280.0), Points(900.0)),
+            ..EngineConfig::new(root)
+        };
+        let mut app = Headless::start(config).expect("start BaseLayerSkipHarness");
+        app.wait_for_within("Mode=Auto", Duration::from_secs(3))
+            .expect("initial Auto mode mounted");
+        assert_eq!(app.screen().count("role:spinbutton").unwrap(), 0);
+
+        // Open Base layers dropdown and switch to Skip first N layers.
+        app.press("label:Base layers policy")
+            .expect("open Base layers dropdown");
+        app.wait_for_within("Skip first N layers", Duration::from_secs(2))
+            .expect("Skip first N layers option visible");
+        app.press("Skip first N layers")
+            .expect("select Skip first N layers");
+        app.wait_for_within("Mode=Skip(1)", Duration::from_secs(2))
+            .expect("mode switches to Skip(1)");
+        assert_eq!(app.screen().count("role:spinbutton").unwrap(), 1);
+        assert_eq!(
+            app.screen()
+                .input_text("label:Skipped base layers")
+                .unwrap(),
+            Some("1")
+        );
+
+        // Step via Up key and enter an arbitrary count > 5 (12).
+        app.type_text("label:Skipped base layers", "").unwrap();
+        app.press_key("up").unwrap();
+        app.wait_for_within("Mode=Skip(2)", Duration::from_secs(2))
+            .expect("Up key increments skip count to 2");
+
+        app.clear("label:Skipped base layers").unwrap();
+        app.type_text("label:Skipped base layers", "12").unwrap();
+        app.wait_for_within("Mode=Skip(12)", Duration::from_secs(2))
+            .expect("typing 12 updates mode to Skip(12)");
+        assert_eq!(
+            app.screen()
+                .input_text("label:Skipped base layers")
+                .unwrap(),
+            Some("12")
+        );
+
+        // Values above max (99) clamp on submit.
+        app.clear("label:Skipped base layers").unwrap();
+        app.type_text("label:Skipped base layers", "250").unwrap();
+        app.submit("label:Skipped base layers").unwrap();
+        app.wait_for_within("Mode=Skip(99)", Duration::from_secs(2))
+            .expect("submit clamps 250 to Skip(99)");
+        assert_eq!(
+            app.screen()
+                .input_text("label:Skipped base layers")
+                .unwrap(),
+            Some("99")
+        );
+
+        // Switch to ZH and confirm localized option label and accessibility label.
+        app.press("ToggleZH").expect("switch to ZH");
+        app.wait_for_within("跳过前 N 层", Duration::from_secs(2))
+            .expect("ZH skip mode label shown");
+        assert_eq!(
+            app.screen().input_text("label:跳过基础层数").unwrap(),
+            Some("99")
+        );
+    }
+
+    #[test]
+    fn diff_base_layer_skip_steps_in_terminal_idiom() {
+        let root = windowed_root_with::<BaseLayerSkipHarness>(|| BaseLayerSkipHarnessProps {
+            initial_skip: 7,
+        })
+        .tokens(app_tokens());
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Terminal,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(800.0), Points(480.0)),
+            ..EngineConfig::new(root)
+        };
+        let mut app = Headless::start(config).expect("start terminal BaseLayerSkipHarness");
+        app.wait_for_within("Mode=Skip(7)", Duration::from_secs(3))
+            .expect("terminal Skip(7) mounted");
+        app.wait_for_within("text:+", Duration::from_secs(2))
+            .expect("terminal increment glyph rendered");
+        assert!(app.shows("-"));
+
+        app.press("text:+").expect("increment skip count");
+        app.wait_for_within("Mode=Skip(8)", Duration::from_secs(2))
+            .expect("terminal increment updates to Skip(8)");
+        app.press("text:-").expect("decrement skip count");
+        app.wait_for_within("Mode=Skip(7)", Duration::from_secs(2))
+            .expect("terminal decrement updates to Skip(7)");
     }
 }

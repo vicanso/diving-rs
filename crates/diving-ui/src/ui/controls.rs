@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use nsh_base::{
     SelectEntry, SelectItem, ToggleGroupElement, ToolbarElement, ToolbarGroupElement, checkbox,
-    select, switch, tab, tabs, theme, toggle, toggle_group, toolbar, toolbar_group,
+    number_input, select, switch, tab, tabs, theme, toggle, toggle_group, toolbar, toolbar_group,
     toolbar_separator,
 };
-use nsh_core::element::IntoProp;
+use nsh_core::element::{IntoProp, StyleRefinement};
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
 
@@ -18,8 +18,8 @@ use crate::ui::motion::{
 };
 use crate::ui::overlay::popup_surface;
 use crate::ui::theme::{
-    border_strong, is_terminal, macos_popover_popup_props, radius_control, radius_inset,
-    secondary_hover, specular_edge, surface_elevated, switch_thumb, switch_track,
+    border_strong, font_mono_family, is_terminal, macos_popover_popup_props, radius_control,
+    radius_inset, secondary_hover, specular_edge, surface_elevated, switch_thumb, switch_track,
     windows_popup_props,
 };
 use crate::ui::typography::typo_micro_label;
@@ -452,6 +452,95 @@ pub fn ui_toolbar_separator() -> impl IntoElement {
     })
 }
 
+/// Styled numeric stepper/input built over `nsh_base::number_input`, matching `UiSize` height and
+/// semantic input chrome on Desktop/Web and compact inline `- N +` framing in Terminal.
+#[allow(clippy::too_many_arguments)]
+pub fn ui_number_input(
+    value: impl IntoReactive<Option<f64>>,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: f64,
+    accessibility_label: impl IntoReactive<SharedString>,
+    size: UiSize,
+    disabled: impl IntoReactive<bool>,
+    on_change: impl Fn(Option<f64>) + 'static,
+    on_submit: impl Fn(Option<f64>) + 'static,
+) -> impl IntoElement {
+    let value = value.into_reactive();
+    let a11y = accessibility_label.into_reactive();
+    let disabled = disabled.into_reactive();
+    let terminal = is_terminal();
+    let step_btn_extent = size.min_height() - px(2.0);
+    let step_btn_class = "hover:bg-accent active:bg-secondary disabled:opacity-35";
+
+    let step_button_style = move |s: StyleRefinement, is_increment: bool| {
+        let base = s
+            .items_center()
+            .justify_center()
+            .transition_colors()
+            .duration(move || fade_dur(INSTANT));
+        if terminal {
+            base.px_1().min_h(step_btn_extent)
+        } else {
+            let bordered = base
+                .w(step_btn_extent)
+                .h(step_btn_extent)
+                .border_color(move || theme().border);
+            if is_increment {
+                bordered.border_l_1()
+            } else {
+                bordered.border_r_1()
+            }
+        }
+    };
+
+    number_input()
+        .value(move || value.get())
+        .min(min)
+        .max(max)
+        .step(step)
+        .disabled(move || disabled.get())
+        .accessibility_label(move || Some(a11y.get()))
+        .on_change(move |next: &Option<f64>| on_change(*next))
+        .on_submit(move |next: &Option<f64>| on_submit(*next))
+        .flex_row()
+        .items_center()
+        .min_h(size.min_height())
+        .rounded(move || size.radius())
+        .bg(move || theme().card)
+        .border_1()
+        .border_color(move || theme().input)
+        .overflow_hidden()
+        .transition_colors()
+        .duration(move || fade_dur(INSTANT))
+        .hover(|s| s.border_color(border_strong))
+        .focus_within(|s| s.border_color(move || theme().ring))
+        .disabled_style(|s| s.opacity(0.5))
+        .input_style(move |s| {
+            s.min_w(if terminal { px(28.0) } else { px(38.0) })
+                .w(if terminal { px(36.0) } else { px(44.0) })
+                .px_1()
+                .text_center()
+                .text_size(size.font_size())
+                .font_family(font_mono_family())
+                .tabular_nums()
+                .text_color(move || theme().foreground)
+                .placeholder_color(move || theme().muted_foreground)
+                .caret_color(move || theme().primary)
+                .selection_color(move || theme().primary.opacity(0.24))
+        })
+        .decrement_button(ui_icon(IconName::Minus, size.icon_size(), move || {
+            theme().muted_foreground
+        }))
+        .decrement_button_class(step_btn_class)
+        .decrement_button_style(move |s| step_button_style(s, false))
+        .increment_button(ui_icon(IconName::Plus, size.icon_size(), move || {
+            theme().muted_foreground
+        }))
+        .increment_button_class(step_btn_class)
+        .increment_button_style(move |s| step_button_style(s, true))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -461,7 +550,7 @@ mod tests {
         GlassEffect, MountItem, NodeId, ViewStyle, WindowsBackdrop, WindowsBackdropMaterial,
     };
     use nsh_engine::{EngineConfig, Environment, Idiom, Os, Root};
-    use nsh_testing::{Screen, start};
+    use nsh_testing::{Headless, Screen, start, windowed_root};
 
     use super::*;
     use crate::ui::app_tokens;
@@ -564,5 +653,101 @@ mod tests {
                     && style.windows_backdrop.is_none()
                     && style.glass_effect == GlassEffect::None)
         );
+    }
+
+    #[component]
+    fn NumberInputHarness() -> impl IntoElement {
+        let count = signal(Some(2.0_f64));
+        let submits = signal(0_u32);
+        view()
+            .flex_col()
+            .gap_2()
+            .child(ui_number_input(
+                count,
+                Some(1.0),
+                Some(99.0),
+                1.0,
+                "Layer count",
+                UiSize::Sm,
+                false,
+                move |next| {
+                    if let Some(v) = next
+                        && v.is_finite()
+                        && (1.0..=99.0).contains(&v)
+                    {
+                        count.set(Some(v));
+                    }
+                },
+                move |_| submits.update(|n| *n += 1),
+            ))
+            .child(text(move || {
+                format!(
+                    "Count={} Submits={}",
+                    count.get().unwrap_or(0.0),
+                    submits.get()
+                )
+            }))
+    }
+
+    fn start_number_input_harness(idiom: Idiom) -> Headless {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(800.0), Points(480.0)),
+            ..EngineConfig::new(windowed_root::<NumberInputHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start NumberInputHarness");
+        app.wait_for_within("Count=2 Submits=0", Duration::from_secs(3))
+            .expect("initial NumberInputHarness mounted");
+        app
+    }
+
+    #[test]
+    fn number_input_steps_and_clamps_on_desktop() {
+        let mut app = start_number_input_harness(Idiom::Desktop);
+        assert_eq!(app.screen().count("role:spinbutton").unwrap(), 1);
+        assert_eq!(
+            app.screen().input_text("label:Layer count").unwrap(),
+            Some("2")
+        );
+
+        // Focus field and step via Up/Down keys.
+        app.type_text("label:Layer count", "").unwrap();
+        app.press_key("up").unwrap();
+        app.wait_for_within("Count=3 Submits=0", Duration::from_secs(2))
+            .expect("up key increments to 3");
+        app.press_key("down").unwrap();
+        app.wait_for_within("Count=2 Submits=0", Duration::from_secs(2))
+            .expect("down key decrements to 2");
+
+        // Typing out-of-range > max clamps cleanly on submit.
+        app.clear("label:Layer count").unwrap();
+        app.type_text("label:Layer count", "250").unwrap();
+        app.submit("label:Layer count").unwrap();
+        app.wait_for_within("Count=99 Submits=1", Duration::from_secs(2))
+            .expect("submit clamps out-of-range 250 to max 99");
+        assert_eq!(
+            app.screen().input_text("label:Layer count").unwrap(),
+            Some("99")
+        );
+    }
+
+    #[test]
+    fn number_input_renders_and_steps_in_terminal_idiom() {
+        let mut app = start_number_input_harness(Idiom::Terminal);
+        app.wait_for_within("text:+", Duration::from_secs(2))
+            .expect("terminal increment glyph rendered");
+        assert!(app.shows("-"));
+
+        app.press("text:+").expect("press terminal increment glyph");
+        app.wait_for_within("Count=3 Submits=0", Duration::from_secs(2))
+            .expect("terminal increment updates value to 3");
+
+        app.press("text:-").expect("press terminal decrement glyph");
+        app.wait_for_within("Count=2 Submits=0", Duration::from_secs(2))
+            .expect("terminal decrement updates value to 2");
     }
 }

@@ -746,7 +746,12 @@ const CATALOG: &[(&str, &str, &str)] = &[
         "强制跳过基础层",
     ),
     ("diff.mode_off", "Include base layers", "包含基础层"),
-    ("diff.mode_skip_n", "Skip first {0} layers", "跳过前 {0} 层"),
+    ("diff.mode_skip", "Skip first N layers", "跳过前 N 层"),
+    (
+        "diff.skip_count_label",
+        "Skipped base layers",
+        "跳过基础层数",
+    ),
     (
         "diff.metric_upper_size",
         "Upper Layers Size",
