@@ -1,10 +1,10 @@
 //! Theme tokens and bundled IBM Plex font registration for `Diving Desktop`.
 
 use nsh_base::{Theme, theme, tokens_of};
-use nsh_core::GlassEffect;
 use nsh_core::element::StyleRefinement;
 use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
+use nsh_core::{FadingEdge, GlassEffect};
 
 use crate::domain::{AppState, FileKind};
 use crate::i18n::UiLang;
@@ -202,37 +202,29 @@ pub fn apply_frosted_sheet_surface<S: Styled>(el: S, use_glass: bool) -> S {
     }
 }
 
-/// Softens vertical scroll edges where list content passes under floating chrome.
-/// Never apply to an element that itself has `backdrop_blur`.
-pub fn apply_scroll_edge_fade_vertical<S: Styled>(el: S) -> S {
+/// Applies scroll-aware vertical fading edges (`start: 8pt`, `end: 16pt`) on graphical targets so
+/// content fades only at ends with more content beyond, leaving the scrollbar whole; no-op in TUI.
+pub fn apply_scroll_edge_fade_vertical<S: Scrollable>(el: S) -> S {
     if is_terminal() {
         el
     } else {
-        el.mask_linear(
-            deg(180.0),
-            [
-                ColorStop::from((transparent_black(), px(0.0))),
-                ColorStop::from((black(), px(8.0))),
-                ColorStop::from((black(), percentage(0.97))),
-                ColorStop::from((transparent_black(), percentage(1.0))),
-            ],
-        )
+        el.fading_edge_length(Reactive::Static(FadingEdge {
+            start: px(8.0),
+            end: px(16.0),
+        }))
     }
 }
 
-/// Softens the trailing edge of a horizontally scrolling strip (such as the Metric Ribbon).
-pub fn apply_scroll_edge_fade_horizontal_end<S: Styled>(el: S) -> S {
+/// Applies a scroll-aware trailing horizontal fading edge (`end: 20pt`) on graphical targets (such
+/// as the Metric Ribbon) so content fades only when more lies past the end; no-op in TUI.
+pub fn apply_scroll_edge_fade_horizontal_end<S: Scrollable>(el: S) -> S {
     if is_terminal() {
         el
     } else {
-        el.mask_linear(
-            deg(90.0),
-            [
-                ColorStop::from((black(), percentage(0.0))),
-                ColorStop::from((black(), percentage(0.94))),
-                ColorStop::from((transparent_black(), percentage(1.0))),
-            ],
-        )
+        el.fading_edge_length(Reactive::Static(FadingEdge {
+            start: Points::ZERO,
+            end: px(20.0),
+        }))
     }
 }
 
@@ -406,6 +398,14 @@ pub fn backdrop_scrim() -> Hsla {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use nsh_core::{Effects, MountItem, NodeId, ScrollBehavior};
+    use nsh_engine::{EngineConfig, Environment, Os, Root};
+    use nsh_testing::{Screen, start};
+
     use super::*;
 
     fn srgb_to_linear(channel: f32) -> f32 {
@@ -708,5 +708,117 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[component]
+    fn ScrollFadeHarness() -> impl IntoElement {
+        view()
+            .flex_1()
+            .child(
+                apply_scroll_edge_fade_vertical(scroll().label("vertical-scroll"))
+                    .child(text("Vertical content")),
+            )
+            .child(
+                apply_scroll_edge_fade_horizontal_end(
+                    scroll().horizontal().label("horizontal-scroll"),
+                )
+                .child(text("Horizontal content")),
+            )
+    }
+
+    struct ScrollFadeCapture {
+        vertical_fade: Option<FadingEdge>,
+        horizontal_fade: Option<FadingEdge>,
+        vertical_effects: Option<Arc<Effects>>,
+        horizontal_effects: Option<Arc<Effects>>,
+    }
+
+    fn capture_scroll_fade(idiom: Idiom) -> ScrollFadeCapture {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(800.0), Points(600.0)),
+            ..EngineConfig::new(Root::of::<ScrollFadeHarness>().tokens(app_tokens()))
+        };
+        let (_engine, batches) = start(config).expect("start scroll fade harness");
+        let mut screen = Screen::default();
+        let mut behaviors: HashMap<NodeId, ScrollBehavior> = HashMap::new();
+        let mut effects: HashMap<NodeId, Arc<Effects>> = HashMap::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+
+        while !(screen.shows("Vertical content") && screen.shows("Horizontal content")) {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .expect("timed out waiting for ScrollFadeHarness mount");
+            let batch = batches
+                .recv_timeout(remaining)
+                .expect("receive mount batch for ScrollFadeHarness");
+            for item in &batch.items {
+                match item {
+                    MountItem::ScrollBehavior { id, behavior } => {
+                        behaviors.insert(*id, (**behavior).clone());
+                    }
+                    MountItem::ViewStyle { id, style } => {
+                        if let Some(node_effects) = &style.effects {
+                            effects.insert(*id, Arc::clone(node_effects));
+                        } else {
+                            effects.remove(id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            screen.apply(&batch);
+        }
+
+        let v_id = screen
+            .id("label:vertical-scroll")
+            .expect("vertical scroll node id");
+        let h_id = screen
+            .id("label:horizontal-scroll")
+            .expect("horizontal scroll node id");
+
+        ScrollFadeCapture {
+            vertical_fade: behaviors.get(&v_id).map(|b| b.fading_edge),
+            horizontal_fade: behaviors.get(&h_id).map(|b| b.fading_edge),
+            vertical_effects: effects.get(&v_id).cloned(),
+            horizontal_effects: effects.get(&h_id).cloned(),
+        }
+    }
+
+    #[test]
+    fn scroll_edge_fade_uses_dynamic_fading_edge_on_desktop_and_noops_in_terminal() {
+        let desktop = capture_scroll_fade(Idiom::Desktop);
+        assert_eq!(
+            desktop.vertical_fade,
+            Some(FadingEdge {
+                start: px(8.0),
+                end: px(16.0),
+            })
+        );
+        assert_eq!(
+            desktop.horizontal_fade,
+            Some(FadingEdge {
+                start: Points::ZERO,
+                end: px(20.0),
+            })
+        );
+        assert!(desktop.vertical_effects.is_none());
+        assert!(desktop.horizontal_effects.is_none());
+
+        let terminal = capture_scroll_fade(Idiom::Terminal);
+        assert_eq!(
+            terminal.vertical_fade.unwrap_or_default(),
+            FadingEdge::default()
+        );
+        assert_eq!(
+            terminal.horizontal_fade.unwrap_or_default(),
+            FadingEdge::default()
+        );
+        assert!(terminal.vertical_effects.is_none());
+        assert!(terminal.horizontal_effects.is_none());
     }
 }
