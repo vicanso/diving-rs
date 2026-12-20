@@ -6,7 +6,9 @@ use std::ops::Bound::{Included, Unbounded};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use jiff::civil::{Date, DateTime};
+use jiff::tz::Offset;
+use jiff::Timestamp;
 use rustc_hash::FxHashMap;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
@@ -701,26 +703,31 @@ pub fn parse_created_timestamp(raw: &str) -> Option<i64> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Some(dt.timestamp());
+    if let Ok(ts) = trimmed.parse::<Timestamp>() {
+        return Some(ts.as_second());
     }
     let mut tokens = trimmed.split_whitespace();
     if let (Some(date), Some(time), Some(offset)) = (tokens.next(), tokens.next(), tokens.next()) {
         let candidate = format!("{date} {time} {offset}");
-        if let Ok(dt) = DateTime::parse_from_str(&candidate, "%Y-%m-%d %H:%M:%S %z") {
-            return Some(dt.timestamp());
+        for fmt in ["%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M:%S %:z"] {
+            if let Ok(ts) = Timestamp::strptime(fmt, &candidate) {
+                return Some(ts.as_second());
+            }
         }
     }
     for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
-        if let Ok(dt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return Some(dt.and_utc().timestamp());
+        if let Some(ts) = DateTime::strptime(fmt, trimmed)
+            .ok()
+            .and_then(|dt| Offset::UTC.to_timestamp(dt).ok())
+        {
+            return Some(ts.as_second());
         }
     }
-    if let Some(dt) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+    if let Some(ts) = Date::strptime("%Y-%m-%d", trimmed)
         .ok()
-        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .and_then(|date| Offset::UTC.to_timestamp(DateTime::from(date)).ok())
     {
-        return Some(dt.and_utc().timestamp());
+        return Some(ts.as_second());
     }
     current_unix_timestamp()
         .and_then(|now| parse_relative_created_ago(&trimmed.to_ascii_lowercase(), now))

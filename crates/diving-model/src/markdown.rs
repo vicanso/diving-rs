@@ -1,5 +1,5 @@
 use bytesize::ByteSize;
-use chrono::DateTime;
+use jiff::Timestamp;
 use std::cmp::Reverse;
 
 use crate::heuristics::clean_dockerfile_history_line;
@@ -244,8 +244,8 @@ fn find_user_layer_start(result: &DockerAnalyzeResult) -> Option<usize> {
     let timestamps: Vec<i64> = result
         .layers
         .iter()
-        .filter_map(|l| DateTime::parse_from_rfc3339(&l.created).ok())
-        .map(|d| d.timestamp())
+        .filter_map(|l| l.created.parse::<Timestamp>().ok())
+        .map(Timestamp::as_second)
         .collect();
 
     if timestamps.len() < 2 {

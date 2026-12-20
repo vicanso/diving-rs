@@ -18,10 +18,6 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::SystemTime;
 
-#[cfg(target_arch = "wasm32")]
-use chrono::DateTime;
-#[cfg(not(target_arch = "wasm32"))]
-use chrono::Local;
 #[cfg(not(target_arch = "wasm32"))]
 use diving_app::config::merge_registry_rules;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +29,10 @@ use diving_model::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use diving_model::{is_image_in_use_error, registry_host_matches};
+#[cfg(target_arch = "wasm32")]
+use jiff::Timestamp;
+#[cfg(not(target_arch = "wasm32"))]
+use jiff::ZonedDateTime;
 #[cfg(not(target_arch = "wasm32"))]
 use nsh_core::element::desktop::quit;
 use nsh_core::element::{Owner, app_url, host_call, next_app_url_change, set_app_url_with};
@@ -3606,12 +3606,14 @@ fn short_digest(digest: &str) -> &str {
 fn format_current_timestamp() -> String {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        Local::now().format("%Y-%m-%d %H:%M").to_string()
+        ZonedDateTime::now().strftime("%Y-%m-%d %H:%M").to_string()
     }
     #[cfg(target_arch = "wasm32")]
     {
-        DateTime::from_timestamp_millis(unix_ms() as i64)
-            .map_or_else(String::new, |dt| dt.format("%Y-%m-%d %H:%M").to_string())
+        Timestamp::from_millisecond(unix_ms() as i64).map_or_else(
+            |_| String::new(),
+            |ts| ts.strftime("%Y-%m-%d %H:%M").to_string(),
+        )
     }
 }
 

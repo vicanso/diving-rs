@@ -16,7 +16,7 @@ use crate::heuristics::{is_dev_artifact, is_pkg_cache, is_root_user, MIN_PKG_CAC
 use crate::i18n::{self, Lang};
 use crate::oci::{DockerAnalyzeResult, DockerAnalyzeSummary, FileTreeItem, Op};
 use bytesize::ByteSize;
-use chrono::DateTime;
+use jiff::Timestamp;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -489,8 +489,8 @@ fn find_base_layer_split(result: &DockerAnalyzeResult) -> Option<usize> {
     let ts: Vec<i64> = result
         .layers
         .iter()
-        .filter_map(|l| DateTime::parse_from_rfc3339(&l.created).ok())
-        .map(|d| d.timestamp())
+        .filter_map(|l| l.created.parse::<Timestamp>().ok())
+        .map(Timestamp::as_second)
         .collect();
     if ts.len() < 2 {
         return None;

@@ -7,7 +7,7 @@ use super::codec::{decode_analysis, encode_analysis_ref};
 use super::CacheStore;
 use crate::error::Result;
 use crate::image::DockerAnalyzeResult;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::Deserialize;
 #[cfg(test)]
 use serde::Serialize;
@@ -200,7 +200,7 @@ pub async fn write_analysis(
             env!("CARGO_PKG_VERSION"),
             &digest,
             &arch,
-            Utc::now().timestamp(),
+            Timestamp::now().as_second(),
             result.as_ref(),
         );
         let tmp = tmp_sibling_path(&path);
@@ -226,7 +226,7 @@ pub async fn write_analysis(
 
 /// Sweep expired analysis cache entries using `store.layer_ttl()`.
 pub async fn clear_analysis_files(store: &CacheStore) -> Result<usize> {
-    let expired = Utc::now().timestamp() - store.layer_ttl().as_secs() as i64;
+    let expired = Timestamp::now().as_second() - store.layer_ttl().as_secs() as i64;
     sweep_expired_dir(store.analysis_dir(), expired).await
 }
 

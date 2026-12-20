@@ -6,12 +6,14 @@ use super::oci_image::{
 use crate::error::{Error, IoSnafu, JsonSnafu, Result};
 use crate::tl_info;
 use bytesize::ByteSize;
-use chrono::DateTime;
 use diving_model::{
     host_arch, parse_created_timestamp, parse_human_size_bytes, platform_matches,
     LocalContainerImage, LocalRuntime,
 };
 use home::home_dir;
+use jiff::fmt::temporal::Pieces;
+use jiff::tz::Offset;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use snafu::ResultExt;
@@ -398,10 +400,17 @@ fn format_container_created(raw: &str) -> (String, Option<i64>) {
     if trimmed.is_empty() {
         return (String::new(), None);
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+    if let Ok(ts) = trimmed.parse::<Timestamp>() {
+        let offset = Pieces::parse(trimmed)
+            .ok()
+            .and_then(|p| p.to_numeric_offset())
+            .unwrap_or(Offset::UTC);
         return (
-            dt.format("%Y-%m-%d %H:%M").to_string(),
-            Some(dt.timestamp()),
+            offset
+                .to_datetime(ts)
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string(),
+            Some(ts.as_second()),
         );
     }
     let ts = parse_created_timestamp(trimmed);

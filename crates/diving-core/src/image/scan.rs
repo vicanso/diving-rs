@@ -5,12 +5,12 @@ use super::oci_image::{
 };
 use crate::sensitive::SensitivePatterns;
 use crate::store::CacheStore;
-use chrono::DateTime;
 pub(crate) use diving_model::heuristics::{clean_dockerfile_history_line, is_root_user};
 use diving_model::heuristics::{is_dev_artifact, is_pkg_cache, MIN_PKG_CACHE_BYTES};
 use diving_model::{
     BigModifiedFileInfo, FileTreeItem, ImageFileSummary, ImageLayer, Op, SensitiveFileInfo,
 };
+use jiff::Timestamp;
 use num_cpus::get as num_cpus_get;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -359,8 +359,8 @@ pub(crate) fn scan_layers(
 ) -> LayerScan {
     let mut image_created = 0;
     if let Some(value) = config.history.last() {
-        if let Ok(value) = DateTime::parse_from_rfc3339(&value.created) {
-            image_created = value.timestamp();
+        if let Ok(value) = value.created.parse::<Timestamp>() {
+            image_created = value.as_second();
         }
     }
     let mut seen_files = SeenFiles::new(info_list);
@@ -381,8 +381,8 @@ pub(crate) fn scan_layers(
     let empty_info = ImageLayerInfo::default();
 
     for (layer_index, history) in config.history.iter().enumerate() {
-        let is_new = if let Ok(value) = DateTime::parse_from_rfc3339(&history.created) {
-            image_created - value.timestamp() < 300
+        let is_new = if let Ok(value) = history.created.parse::<Timestamp>() {
+            image_created - value.as_second() < 300
         } else {
             false
         };

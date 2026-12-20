@@ -31,7 +31,6 @@ tui = [
 diving-app = { workspace = true }
 diving-core = { workspace = true }
 bytesize = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true }
 colored = { workspace = true }
 crossterm = { workspace = true, optional = true }

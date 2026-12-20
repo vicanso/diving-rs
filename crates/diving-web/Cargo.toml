@@ -24,11 +24,11 @@ axum = { workspace = true }
 axum-client-ip = { workspace = true }
 brotli-decompressor = { workspace = true }
 bytesize = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
+jiff = { workspace = true }
 lru = { workspace = true }
 mime = { workspace = true }
 mimalloc = { workspace = true }

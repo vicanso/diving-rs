@@ -3,8 +3,8 @@
 use crate::config::DivingConfig;
 use crate::wecom::{send_markdown as send_wecom_markdown, WecomConfig};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use chrono::Utc;
 use diving_core::{tr, DockerAnalyzeResult, DockerAnalyzeSummary, Lang, Recommendation};
+use jiff::Timestamp;
 use reqwest::Client;
 use ring::hmac;
 use serde::Serialize;
@@ -394,7 +394,7 @@ async fn send_feishu(
         }
     });
     if let Some(secret) = cfg.secret.as_deref() {
-        let ts = Utc::now().timestamp();
+        let ts = Timestamp::now().as_second();
         payload["timestamp"] = json!(ts.to_string());
         payload["sign"] = json!(feishu_sign(ts, secret));
     }
@@ -433,7 +433,9 @@ async fn send_dingtalk(
     ctx: &NotifyContext<'_>,
 ) -> Result<(), String> {
     let url = match cfg.secret.as_deref() {
-        Some(secret) => dingtalk_signed_url(&cfg.webhook, Utc::now().timestamp_millis(), secret),
+        Some(secret) => {
+            dingtalk_signed_url(&cfg.webhook, Timestamp::now().as_millisecond(), secret)
+        }
         None => cfg.webhook.clone(),
     };
     let text = clamp_utf8(&build_markdown_message(ctx), DINGTALK_MAX_BYTES);

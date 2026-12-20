@@ -20,7 +20,6 @@ use crate::store::{
     read_analysis, read_last_known, remember_digest, touch_blob_times, write_analysis, CacheStore,
 };
 use crate::tl_info;
-use chrono::DateTime;
 use diving_model::{
     build_recommendations, emit_progress, is_local_registry, normalize_arch, repository_path,
     DockerAnalyzeResult, DuplicateGroup, FileTreeItem, ImageInfo, ImageLayer, ImagePreview, Lang,
@@ -28,6 +27,7 @@ use diving_model::{
     REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN,
 };
 use hex::encode as hex_encode;
+use jiff::Timestamp;
 use rustc_hash::FxHashMap;
 use snafu::ResultExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -588,9 +588,9 @@ pub(crate) async fn analyze_or_last_known(
     let Some((mut cached, cached_at)) = read_last_known(&ctx.store, &image_ref, &arch).await else {
         return Err(err);
     };
-    let as_of = DateTime::from_timestamp(cached_at, 0)
+    let as_of = Timestamp::from_second(cached_at)
         .unwrap_or_default()
-        .to_rfc3339();
+        .to_string();
     tl_info!(
         image = image_ref,
         err = err.to_string(),

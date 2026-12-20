@@ -16,13 +16,13 @@ use crate::store::{
 };
 use crate::tl_info;
 use crate::trace::{clone_value_from_task_local, TRACE_ID};
-use chrono::{DateTime, Utc};
 use diving_model::{
     emit_progress, platform_name, repository_path, ImageInfo, ProgressCallback, ProgressEvent,
     REGISTRY_LOCAL_FILE,
 };
 use futures::StreamExt;
 use http::{Method, StatusCode};
+use jiff::Timestamp;
 use lru::LruCache;
 use reqwest::Url;
 use ring::digest::{Context, SHA256};
@@ -36,7 +36,6 @@ use std::io::{BufReader, BufWriter, Read, Result as IoResult, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter as TokioBufWriter};
@@ -65,10 +64,10 @@ impl DockerTokenInfo {
 
     fn expired(&self) -> bool {
         let issued_at = self.issued_at.as_deref().unwrap_or("");
-        if let Ok(value) = DateTime::<Utc>::from_str(issued_at) {
+        if let Ok(value) = issued_at.parse::<Timestamp>() {
             let offset = (self.expires_in.unwrap_or(600) - 10) as i64;
-            let now = Utc::now().timestamp();
-            return value.timestamp() + offset <= now;
+            let now = Timestamp::now().as_second();
+            return value.as_second() + offset <= now;
         }
         false
     }
@@ -188,7 +187,7 @@ impl RegistryCaches {
         let mut cache = self.manifests.lock().ok()?;
         let valid = cache
             .get(key)
-            .map(|info| info.expired_at > Utc::now().timestamp())?;
+            .map(|info| info.expired_at > Timestamp::now().as_second())?;
         if !valid {
             cache.pop(key);
             return None;
@@ -209,7 +208,7 @@ impl RegistryCaches {
             cache.put(
                 key.to_owned(),
                 ImageManifestCacheInfo {
-                    expired_at: Utc::now().timestamp() + ttl_seconds,
+                    expired_at: Timestamp::now().as_second() + ttl_seconds,
                     manifest,
                     supported_archs,
                 },
@@ -1520,7 +1519,7 @@ impl RegistryClient {
             });
         }
         if resp.issued_at.is_none() {
-            resp.issued_at = Some(Utc::now().to_rfc3339());
+            resp.issued_at = Some(Timestamp::now().to_string());
         }
         self.caches.set_token(&cache_key, resp);
         tl_info!(url = token_url, "got token");

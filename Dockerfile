@@ -1,7 +1,7 @@
 # Stage 1: build the NSH Web frontend (wasm32 static site) into crates/diving-web/dist/.
 FROM --platform=$BUILDPLATFORM rust:1.100.0 AS webbuilder
 
-ARG NSH_VERSION=v0.9.0
+ARG NSH_VERSION=v0.10.1
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends clang llvm \
@@ -62,7 +62,7 @@ EXPOSE 7001
 #
 # tzdata is intentionally not installed: reports and access logs render in UTC
 # (the tracing timer is pinned to UTC in diving-app; analysis timestamps are
-# chrono::Utc).
+# jiff::Timestamp).
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 # Service-style user pinned to UID 1000 for backward compat with the

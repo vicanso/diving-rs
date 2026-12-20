@@ -1,9 +1,9 @@
 use axum::extract::ConnectInfo;
 use axum::{body::Body, http::Request, middleware::Next, response::Response};
 use axum_client_ip::RightmostXForwardedFor as ClientIp;
-use chrono::Utc;
 use diving_core::tl_info;
 use diving_core::trace::{generate_trace_id, TRACE_ID};
+use jiff::Timestamp;
 use std::net::SocketAddr;
 
 use crate::http_util::set_no_cache_if_not_exist;
@@ -14,7 +14,7 @@ pub async fn access_log(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let started_at = Utc::now().timestamp_millis();
+    let started_at = Timestamp::now().as_millisecond();
     let path = req.uri().path().to_string();
     let uri = req.uri().to_string();
     let method = req.method().to_string();
@@ -25,7 +25,7 @@ pub async fn access_log(
         .unwrap_or_else(|_| addr.ip().to_string());
     if path != "/ping" {
         let status = resp.status().as_u16();
-        let cost = Utc::now().timestamp_millis() - started_at;
+        let cost = Timestamp::now().as_millisecond() - started_at;
         let uri = redact_uri(&uri);
         tl_info!(
             category = "accessLog",

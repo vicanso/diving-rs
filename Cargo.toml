@@ -31,8 +31,7 @@ base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 blake3 = "1.8.9"
 brotli-decompressor = "6.4.2"
 bytes = "1.12.2"
-bytesize = { version = "2.7.0", features = ["serde"] }
-chrono = "0.4.45"
+bytesize = { version = "2.9.0", features = ["serde"] }
 clap = { version = "4.6.10", features = ["derive"] }
 colored = "3.1.1"
 config = { version = "0.15.27", default-features = false, features = ["yaml"] }
@@ -45,37 +44,38 @@ hex = "0.4.3"
 home = "0.5.12"
 http = "1.6.0"
 humantime = "2.4.0"
+jiff = "1.1.1"
 lru = "0.19.2"
-memchr = "2.8.3"
+memchr = "2.8.4"
 mime = "0.3.18"
 mimalloc = { version = "0.1.52", default-features = false }
 nanoid = "0.5.0"
-nsh-base = "0.9.0"
-nsh-core = "0.9.0"
-nsh-platform-tui = { version = "0.9.0", default-features = false }
+nsh-base = "0.10.1"
+nsh-core = "0.10.1"
+nsh-platform-tui = { version = "0.10.1", default-features = false }
 num_cpus = "1.17.0"
 ratatui-core = { version = "0.1.2", features = ["std", "layout-cache", "underline-color"] }
 ratatui-crossterm = "0.1.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
 rustls = { version = "0.23.40", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 ring = "0.17.14"
-rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
-rustc-hash = "2.1.3"
+rustc-hash = "2.1.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 serde_repr = "0.1.21"
 signal-hook = { version = "0.4.6", default-features = false }
 signal-hook-registry = "1.4.9"
 snafu = "0.9.2"
-tar = { version = "0.4.46", default-features = false }
+tar = { version = "0.4.47", default-features = false }
 tempfile = "3.27.0"
 time = "0.3.55"
-tokio = { version = "1.54.1", default-features = false }
+tokio = { version = "1.54.2", default-features = false }
 tower = { version = "0.5.3", features = ["timeout"] }
 tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["local-time"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["local-time"] }
 unix_mode = "0.1.4"
 zstd = { version = "0.14.5", default-features = false }
 

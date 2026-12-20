@@ -8,7 +8,6 @@ use axum::http::{header, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use chrono::DateTime;
 use common::tar_bytes;
 use diving_core::{
     sha256_hex, to_markdown, AnalyzeOptions, Analyzer, CacheConfig, DockerAnalyzeResult, ImageInfo,
@@ -16,6 +15,7 @@ use diving_core::{
 };
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use jiff::Timestamp;
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -198,7 +198,7 @@ async fn falls_back_to_last_known_analysis_when_registry_is_down() {
         .stale_as_of
         .clone()
         .expect("fallback result is marked");
-    assert!(DateTime::parse_from_rfc3339(&as_of).is_ok(), "{as_of}");
+    assert!(as_of.parse::<Timestamp>().is_ok(), "{as_of}");
     assert_eq!(stale.layers, fresh.layers);
     assert_eq!(stale.file_tree_list, fresh.file_tree_list);
     let root = |lang_result: &DockerAnalyzeResult| {

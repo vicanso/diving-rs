@@ -14,8 +14,8 @@ rust-version.workspace = true
 [dependencies]
 base64 = { workspace = true }
 bytesize = { workspace = true }
-chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 diving-model = { workspace = true }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "perf-inline"] }
 log = "0.4"
 nsh-base = { workspace = true }
 nsh-core = { workspace = true }
@@ -23,11 +23,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-chrono = { version = "0.4.45", features = ["clock"] }
 diving-app = { workspace = true }
 diving-core = { workspace = true }
 flate2 = { workspace = true }
 home = { workspace = true }
+jiff = { workspace = true }
 reqwest = { workspace = true }
 ring = { workspace = true }
 tar = { workspace = true }
@@ -37,7 +37,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 zip = { version = "9.8.1", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-nsh-engine = { version = "0.9.0", default-features = false }
-nsh-testing = { version = "0.9.0", default-features = false }
+nsh-engine = { version = "0.10.1", default-features = false }
+nsh-testing = { version = "0.10.1", default-features = false }
 tempfile = { workspace = true }
 zip = { version = "9.8.1", default-features = false, features = ["deflate"] }

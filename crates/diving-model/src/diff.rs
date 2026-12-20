@@ -3,7 +3,7 @@
 //! earlier. A pure function of the two analyses, like `recommend`.
 
 use bytesize::ByteSize;
-use chrono::DateTime;
+use jiff::Timestamp;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -413,9 +413,10 @@ fn detect_auto_base_skip(file_layers: &[(usize, &ImageLayer)]) -> (usize, bool) 
     let timestamps: Vec<Option<i64>> = file_layers
         .iter()
         .map(|(_, l)| {
-            DateTime::parse_from_rfc3339(&l.created)
+            l.created
+                .parse::<Timestamp>()
                 .ok()
-                .map(|dt| dt.timestamp())
+                .map(Timestamp::as_second)
                 .filter(|&ts| ts > MIN_VALID_TIMESTAMP_SECS)
         })
         .collect();

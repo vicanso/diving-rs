@@ -1,7 +1,7 @@
 use super::CacheStore;
 use crate::error::{Error, Result};
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use nanoid::nanoid;
 use ring::digest::{digest as ring_digest, Context, SHA256};
 use std::fs::{File, FileTimes, Metadata, OpenOptions};
@@ -127,8 +127,8 @@ fn last_used_timestamp(meta: &Metadata) -> i64 {
         (a, m) => a.or(m),
     };
     latest
-        .map(|t| DateTime::<Utc>::from(t).timestamp())
-        .unwrap_or(0)
+        .and_then(|t| Timestamp::try_from(t).ok())
+        .map_or(0, Timestamp::as_second)
 }
 
 /// Sweep expired regular files in `dir` whose access/modification timestamp is
@@ -170,7 +170,7 @@ pub(crate) async fn sweep_expired_dir(dir: &Path, expired_ts: i64) -> Result<usi
 
 /// Remove layer blobs older than `store.layer_ttl()`.
 pub async fn clear_blob_files(store: &CacheStore) -> Result<usize> {
-    let expired = Utc::now().timestamp() - store.layer_ttl().as_secs() as i64;
+    let expired = Timestamp::now().as_second() - store.layer_ttl().as_secs() as i64;
     sweep_expired_dir(store.layer_dir(), expired).await
 }
 

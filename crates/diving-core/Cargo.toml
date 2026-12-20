@@ -17,7 +17,6 @@ base64 = { workspace = true }
 blake3 = { workspace = true }
 bytes = { workspace = true }
 bytesize = { workspace = true }
-chrono = { workspace = true }
 flate2 = { workspace = true }
 futures = { workspace = true }
 glob = { workspace = true }
@@ -25,6 +24,7 @@ goblin = { workspace = true }
 hex = { workspace = true }
 home = { workspace = true }
 http = { workspace = true }
+jiff = { workspace = true }
 lru = { workspace = true }
 memchr = { workspace = true }
 nanoid = { workspace = true }
