@@ -1,6 +1,6 @@
 //! Styled buttons, icon buttons, and external links built over `nsh_base`.
 
-use nsh_base::{ButtonElement, TooltipEvent, button, link, theme};
+use nsh_base::{ButtonElement, button, link, theme};
 use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
 
@@ -518,34 +518,14 @@ fn attach_menu_trigger_tooltip(
     };
     let menu_open = subscribe_any_menu_open();
     let press_suppressed = signal(false);
-    let tooltip_open = signal(false);
-    let tooltip_suppressed = computed(move || menu_open.get() || press_suppressed.get());
-
-    effect(move || {
-        if tooltip_suppressed.get() {
-            tooltip_open.try_set(false);
-        }
-    });
 
     el.on_press_down(move || {
         let _ = press_suppressed.try_set(true);
-        let _ = tooltip_open.try_set(false);
     })
     .on_mouse_leave(move |_: &MouseEvent| {
         let _ = press_suppressed.try_set(false);
     })
-    .tooltip(
-        ui_tooltip(hint)
-            .disabled(move || tooltip_suppressed.get())
-            .open(move || Some(tooltip_open.get() && !tooltip_suppressed.get()))
-            .on_open_change(move |event: &TooltipEvent| {
-                if let TooltipEvent::OpenChange(next, _) = event {
-                    let suppressed = menu_open.try_get().unwrap_or(true)
-                        || press_suppressed.try_get().unwrap_or(true);
-                    let _ = tooltip_open.try_set(*next && !suppressed);
-                }
-            }),
-    )
+    .tooltip(ui_tooltip(hint).disabled(move || menu_open.get() || press_suppressed.get()))
 }
 
 #[allow(clippy::too_many_arguments)]
