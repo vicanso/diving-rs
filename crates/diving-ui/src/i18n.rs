@@ -359,6 +359,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("sheet.mode_hex", "Hex", "十六进制"),
     ("sheet.mode_source", "Source", "源码"),
     ("sheet.mode_formatted", "Formatted", "格式化"),
+    ("sheet.mode_rendered", "Rendered", "渲染"),
     ("sheet.mode_raw", "Raw", "原始"),
     (
         "sheet.auto_formatted",

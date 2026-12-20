@@ -15,7 +15,8 @@ use crate::ui::{
     BadgeTone, BannerTone, ButtonVariant, IconName, SegmentOption, UiSize, file_kind_icon,
     is_terminal, theme, ui_archive_viewer, ui_badge, ui_banner, ui_bottom_sheet, ui_button,
     ui_code_viewer, ui_empty_state, ui_hex_viewer, ui_image_stage, ui_inspector_drawer,
-    ui_segmented, ui_separator, ui_sheet, ui_skeleton, ui_structured_viewer, ui_switch, ui_toolbar,
+    ui_markdown_viewer, ui_segmented, ui_separator, ui_sheet, ui_skeleton, ui_structured_viewer,
+    ui_switch, ui_toolbar,
 };
 
 fn save_as_disabled(state: &AppState) -> bool {
@@ -84,7 +85,20 @@ fn copyable_payload(
     }
 }
 
-fn mode_labels(content: &FilePreviewContent) -> Option<(&'static str, &'static str)> {
+fn is_markdown_preview(content: &FilePreviewContent) -> bool {
+    matches!(
+        content,
+        FilePreviewContent::Text { language, .. } if language.as_deref() == Some("markdown")
+    )
+}
+
+fn mode_labels(
+    content: &FilePreviewContent,
+    is_symlink: bool,
+) -> Option<(&'static str, &'static str)> {
+    if is_symlink {
+        return None;
+    }
     match content {
         FilePreviewContent::Image { .. } | FilePreviewContent::Media { .. } => {
             Some(("sheet.mode_preview", "sheet.mode_hex"))
@@ -92,6 +106,7 @@ fn mode_labels(content: &FilePreviewContent) -> Option<(&'static str, &'static s
         FilePreviewContent::Svg { .. } => Some(("sheet.mode_preview", "sheet.mode_source")),
         FilePreviewContent::Archive { .. } => Some(("sheet.mode_contents", "sheet.mode_hex")),
         FilePreviewContent::Structured { .. } => Some(("sheet.mode_inspector", "sheet.mode_hex")),
+        _ if is_markdown_preview(content) => Some(("sheet.mode_rendered", "sheet.mode_raw")),
         FilePreviewContent::Text {
             formatted_text: Some(_),
             ..
@@ -369,7 +384,8 @@ fn sheet_body(state: AppState) -> impl IntoElement {
                 .preview_target
                 .get()
                 .is_some_and(|t| t.mode.starts_with('l'));
-            let modes = mode_labels(preview_ref);
+            let is_md = !is_symlink && is_markdown_preview(preview_ref);
+            let modes = mode_labels(preview_ref, is_symlink);
             let show_wrap = match preview_ref {
                 FilePreviewContent::Text { .. } => !is_symlink,
                 FilePreviewContent::Svg { .. } => true,
@@ -479,31 +495,21 @@ fn sheet_body(state: AppState) -> impl IntoElement {
                             ))
                         })
                         .when(show_wrap, |row| {
-                            if matches!(preview_ref, FilePreviewContent::Svg { .. }) {
-                                row.child(when(
-                                    move || secondary_mode.get(),
-                                    move || {
-                                        ui_switch(
-                                            move || {
-                                                SharedString::from(t(
-                                                    lang.get(),
-                                                    "sheet.wrap_lines",
-                                                ))
-                                            },
-                                            soft_wrap,
-                                            false,
-                                            move |v| soft_wrap.set(v),
-                                        )
-                                    },
-                                ))
-                            } else {
-                                row.child(ui_switch(
-                                    move || SharedString::from(t(lang.get(), "sheet.wrap_lines")),
-                                    soft_wrap,
-                                    false,
-                                    move |v| soft_wrap.set(v),
-                                ))
-                            }
+                            let wrap_only_in_secondary =
+                                is_md || matches!(preview_ref, FilePreviewContent::Svg { .. });
+                            row.child(when(
+                                move || !wrap_only_in_secondary || secondary_mode.get(),
+                                move || {
+                                    ui_switch(
+                                        move || {
+                                            SharedString::from(t(lang.get(), "sheet.wrap_lines"))
+                                        },
+                                        soft_wrap,
+                                        false,
+                                        move |v| soft_wrap.set(v),
+                                    )
+                                },
+                            ))
                         }),
                 )
                 .into_element()
@@ -658,12 +664,23 @@ fn sheet_body(state: AppState) -> impl IntoElement {
                                         ),
                                     ))
                                 })
-                                .child(ui_code_viewer(
-                                    Some(SharedString::from(displayed)),
-                                    language.map(SharedString::from),
-                                    soft_wrap,
-                                    "File text content viewer",
-                                ))
+                                .child(
+                                    if language.as_deref() == Some("markdown") && !is_secondary {
+                                        ui_markdown_viewer(
+                                            Some(SharedString::from(displayed)),
+                                            "Markdown file preview viewer",
+                                        )
+                                        .into_element()
+                                    } else {
+                                        ui_code_viewer(
+                                            Some(SharedString::from(displayed)),
+                                            language.map(SharedString::from),
+                                            soft_wrap,
+                                            "File text content viewer",
+                                        )
+                                        .into_element()
+                                    },
+                                )
                                 .into_element()
                         }
                         Some(FilePreviewContent::Svg {
@@ -1698,5 +1715,138 @@ mod tests {
         app.press("Close sheet").expect("close narrow bottom sheet");
         app.wait_for_gone("app/index.js", Duration::from_secs(2))
             .expect("narrow bottom sheet closed cleanly");
+    }
+
+    #[component]
+    fn MarkdownPreviewHarness() -> impl IntoElement {
+        let state = test_state();
+        provide_context(state.clone());
+        let md_bytes =
+            b"# Release Guide\n\nInspect `diving` layers with **zero** bloat.\n\n```bash\ndiving redis:alpine\n```\n";
+        state.preview_target.set(Some(PreviewTarget {
+            image_ref: "demo:v1".to_owned(),
+            layer_index: 0,
+            layer_digest: "sha256:md1".to_owned(),
+            media_type: String::new(),
+            path: "app/README.md".to_owned(),
+            size: md_bytes.len() as u64,
+            mode: "-rw-r--r--".to_owned(),
+            uid: 0,
+            gid: 0,
+        }));
+        state.preview_content.set(Some(classify_file_preview(
+            "app/README.md",
+            md_bytes,
+            md_bytes.len() as u64,
+        )));
+
+        let zh_state = state.clone();
+        view()
+            .flex_1()
+            .flex_col()
+            .bg(move || theme().background)
+            .child(ui_button(
+                "ToggleZH",
+                ButtonVariant::Ghost,
+                UiSize::Xs,
+                None,
+                false,
+                false,
+                move || zh_state.set_lang(UiLang::Zh),
+            ))
+            .child(file_preview_sheet(state))
+    }
+
+    #[test]
+    fn sheet_markdown_defaults_to_rendered_toggles_raw_wrap_copy_and_localizes() {
+        let clipboard = Arc::new(MemoryClipboard::new(None));
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(1280.0), Points(820.0)),
+            clipboard: Some(clipboard.clone()),
+            ..EngineConfig::new(windowed_root::<MarkdownPreviewHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start markdown preview harness");
+
+        app.wait_for_within("Release Guide", Duration::from_secs(3))
+            .expect("rendered Markdown heading shown");
+        assert!(app.shows("Rendered"));
+        assert!(app.shows("Raw"));
+        assert!(!app.shows("Wrap"));
+        assert!(!app.shows("# Release Guide"));
+        assert!(app.shows("diving redis:alpine"));
+
+        // Switch to Raw mode: shows raw Markdown source + Wrap toggle.
+        app.press("Raw").expect("switch Markdown preview to Raw");
+        app.wait_until("raw markdown source visible", Duration::from_secs(2), |s| {
+            screen_contains(s, "# Release Guide")
+        })
+        .expect("raw Markdown text rendered");
+        assert!(app.shows("Wrap"));
+
+        // Copy & Save As remain operational.
+        app.press("role:button[Copy]")
+            .expect("copy Markdown file payload");
+        assert!(
+            clipboard
+                .text()
+                .as_deref()
+                .unwrap_or_default()
+                .contains("# Release Guide")
+        );
+        assert!(
+            !app.screen()
+                .accessibility_state("role:button[Save as…]")
+                .expect("Save as… button exists")
+                .disabled
+        );
+
+        // Toggle back to Rendered mode cleanly restores rich Markdown view.
+        app.press("Rendered")
+            .expect("switch Markdown preview back to Rendered");
+        app.wait_for_within("Release Guide", Duration::from_secs(2))
+            .expect("rendered Markdown heading restored");
+        assert!(!app.shows("Wrap"));
+
+        // Switch back to Raw and localize to ZH.
+        app.press("Raw").expect("switch Markdown preview to Raw");
+        app.wait_until("raw markdown restored", Duration::from_secs(2), |s| {
+            screen_contains(s, "# Release Guide")
+        })
+        .expect("raw Markdown text restored");
+        app.press("ToggleZH").expect("switch to ZH");
+        app.wait_for_within("渲染", Duration::from_secs(2))
+            .expect("ZH Rendered label visible");
+        assert!(app.shows("原始"));
+        assert!(app.shows("自动换行"));
+    }
+
+    #[test]
+    fn sheet_markdown_renders_and_toggles_in_terminal_idiom() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Terminal,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(900.0), Points(540.0)),
+            ..EngineConfig::new(windowed_root::<MarkdownPreviewHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start terminal markdown preview harness");
+
+        app.wait_for_within("Release Guide", Duration::from_secs(3))
+            .expect("terminal rendered Markdown heading visible");
+        assert!(app.shows("diving redis:alpine"));
+        app.press("Raw").expect("switch terminal Markdown to Raw");
+        app.wait_until(
+            "terminal raw markdown source visible",
+            Duration::from_secs(2),
+            |s| screen_contains(s, "# Release Guide"),
+        )
+        .expect("terminal raw Markdown text rendered");
     }
 }

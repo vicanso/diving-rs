@@ -24,7 +24,7 @@ pub use button::{
 };
 pub use code::{
     ui_archive_viewer, ui_code_snippet, ui_code_viewer, ui_diff_viewer, ui_hex_viewer,
-    ui_image_stage, ui_structured_viewer,
+    ui_image_stage, ui_markdown_viewer, ui_structured_viewer,
 };
 pub use controls::{
     SegmentOption, ui_borderless_select, ui_checkbox, ui_number_input, ui_segmented, ui_select,

@@ -2,8 +2,12 @@
 
 use std::time::Duration;
 
-use nsh_base::{DiffLayout, diff_view, editor, theme};
-use nsh_core::element::ImageSrc;
+use nsh_base::text_view::Image as MarkdownImage;
+use nsh_base::{
+    DiffLayout, TextViewCodeAction, TextViewImageContext, TextViewLinkPressEvent, TextViewLinks,
+    TextViewPart, TextViewParts, diff_view, editor, text_view, theme,
+};
+use nsh_core::element::{ImageSrc, InContext};
 use nsh_core::prelude::*;
 
 use crate::domain::{ArchivePreviewMeta, StructuredPreviewMeta, format_bytes};
@@ -13,7 +17,8 @@ use crate::ui::data::{
 };
 use crate::ui::icons::IconName;
 use crate::ui::theme::{
-    ambient_lang_signal, font_mono_family, localized_ui_label, radius_control, radius_inset,
+    ambient_lang_signal, apply_scroll_edge_fade_vertical, font_mono_family, is_terminal,
+    localized_ui_label, radius_control, radius_inset,
 };
 
 /// Read-only syntax-highlighted code viewer (used for Dockerfile & text file preview).
@@ -48,6 +53,150 @@ pub fn ui_code_viewer(
                 .accessibility_label(accessibility_label.into())
                 .flex_1(),
         )
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct MarkdownTextViewProps {
+    markdown: Prop<Option<SharedString>>,
+}
+
+fn is_safe_external_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("https://") || trimmed.starts_with("http://")
+}
+
+fn markdown_image_placeholder(image: &MarkdownImage) -> String {
+    let alt = image.alt.trim();
+    if !alt.is_empty() {
+        return format!("[{alt}]");
+    }
+    let src = image.src.trim();
+    if !src.is_empty() {
+        return format!("[{src}]");
+    }
+    "[image]".to_owned()
+}
+
+fn markdown_parts(terminal: bool) -> TextViewParts {
+    let base = TextViewParts::new()
+        .part(TextViewPart::Code, |s| {
+            s.font_family(font_mono_family())
+                .bg(move || theme().muted)
+                .text_color(move || theme().foreground)
+        })
+        .part(TextViewPart::CodeBlockCode, |s| {
+            s.font_family(font_mono_family())
+        })
+        .part(TextViewPart::Link, |s| {
+            s.text_color(move || theme().primary)
+        });
+    if terminal {
+        return base.part(TextViewPart::Root, |s| {
+            s.text_color(move || theme().foreground)
+        });
+    }
+    base.part(TextViewPart::Root, |s| {
+        s.text_size(px(13.0))
+            .line_height(px(21.0))
+            .text_color(move || theme().foreground)
+    })
+    .part(TextViewPart::Heading1, |s| {
+        s.text_size(px(18.0))
+            .line_height(px(25.0))
+            .font_weight(FontWeight::BOLD)
+            .text_color(move || theme().foreground)
+    })
+    .part(TextViewPart::Heading2, |s| {
+        s.text_size(px(15.5))
+            .line_height(px(22.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || theme().foreground)
+    })
+    .part(TextViewPart::Heading3, |s| {
+        s.text_size(px(14.0))
+            .line_height(px(20.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(move || theme().foreground)
+    })
+    .part(TextViewPart::Code, |s| {
+        s.text_size(px(12.0)).px_1().py_0p5().rounded(radius_inset)
+    })
+    .part(TextViewPart::CodeBlock, |s| {
+        s.rounded(radius_inset)
+            .border_1()
+            .border_color(move || theme().border)
+            .bg(move || theme().muted)
+    })
+    .part(TextViewPart::CodeBlockCode, |s| {
+        s.text_size(px(12.0)).line_height(px(18.5))
+    })
+    .part(TextViewPart::Blockquote, |s| {
+        s.border_l(px(2.0))
+            .border_color(move || theme().border)
+            .pl(px(12.0))
+            .text_color(move || theme().muted_foreground)
+    })
+    .part(TextViewPart::Rule, |s| {
+        s.border_color(move || theme().border)
+    })
+    .part(TextViewPart::TableHead, |s| s.bg(move || theme().muted))
+}
+
+#[component]
+fn MarkdownTextView(props: MarkdownTextViewProps) -> impl IntoElement {
+    provide_context(markdown_parts(is_terminal()));
+    let lang_sig = ambient_lang_signal();
+    text_view()
+        .markdown(props.markdown)
+        .selectable(true)
+        .links(TextViewLinks::Report)
+        .code_block_actions(move || {
+            vec![
+                TextViewCodeAction::new("copy")
+                    .with_label(localized_ui_label(lang_sig, "Copy", "复制")),
+            ]
+        })
+        .render_image(
+            |InContext(img, _): &InContext<MarkdownImage, TextViewImageContext>| {
+                text(markdown_image_placeholder(img))
+                    .text_xs()
+                    .text_color(move || theme().muted_foreground)
+            },
+        )
+        .on_link_press(move |event: &TextViewLinkPressEvent| {
+            if is_safe_external_http_url(&event.url) {
+                drop(open_url(event.url.as_str()));
+            }
+        })
+}
+
+/// Read-only rendered Markdown viewer built over `nsh_base::text_view` with semantic tokens,
+/// safe link handling (`http://` / `https://` only), code-block copy actions, and offline image
+/// placeholder rendering so untrusted container files never trigger remote or local image fetches.
+pub fn ui_markdown_viewer(
+    content: impl IntoReactive<Option<SharedString>>,
+    accessibility_label: impl Into<SharedString>,
+) -> impl IntoElement {
+    let content = content.into_reactive();
+    let terminal = is_terminal();
+    apply_scroll_edge_fade_vertical(
+        scroll()
+            .flex_1()
+            .min_h(px(0.0))
+            .rounded(radius_control)
+            .border_1()
+            .border_color(move || theme().border)
+            .bg(move || theme().card)
+            .label(accessibility_label.into()),
+    )
+    .child(
+        view()
+            .w_full()
+            .min_w(px(0.0))
+            .when(!terminal, |el| el.p_4())
+            .when(terminal, |el| el.p_1())
+            .child(markdown_text_view().markdown(move || content.get())),
+    )
 }
 
 /// Monospace copyable configuration/command snippet block with inline `Copy -> Copied` feedback.
@@ -473,8 +622,10 @@ pub fn ui_archive_viewer(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
     use nsh_engine::{EngineConfig, Environment, Idiom, Os, Points, Size};
     use nsh_testing::{Headless, windowed_root};
 
@@ -521,5 +672,71 @@ mod tests {
         assert_eq!(app.screen().count("role:table"), Ok(1));
         assert_eq!(app.screen().count("role:columnheader"), Ok(3));
         assert_eq!(app.screen().count("role:cell"), Ok(3));
+    }
+
+    #[component]
+    fn MarkdownViewerHarness() -> impl IntoElement {
+        let md = SharedString::from(
+            "# Service Docs\n\nSee [homepage](https://example.com) and `diving`.\n\n![Architecture](https://example.com/diagram.png)\n\n```sh\necho hello-md\n```\n\n| Key | Value |\n|---|---|\n| port | 8080 |",
+        );
+        view()
+            .w_full()
+            .h_full()
+            .flex_col()
+            .child(ui_markdown_viewer(Some(md), "Markdown preview"))
+    }
+
+    #[test]
+    fn safe_http_link_filter_blocks_unsafe_schemes() {
+        assert!(is_safe_external_http_url("https://example.com/docs"));
+        assert!(is_safe_external_http_url("  http://localhost:8080  "));
+        assert!(!is_safe_external_http_url("file:///etc/passwd"));
+        assert!(!is_safe_external_http_url("javascript:alert(1)"));
+        assert!(!is_safe_external_http_url("data:text/html,hi"));
+        assert!(!is_safe_external_http_url("#section"));
+        assert!(!is_safe_external_http_url("./README.md"));
+    }
+
+    #[test]
+    fn markdown_viewer_renders_blocks_offline_images_and_code_copy_on_desktop() {
+        let clipboard = Arc::new(MemoryClipboard::new(None));
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Desktop,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(720.0), Points(640.0)),
+            clipboard: Some(clipboard.clone()),
+            ..EngineConfig::new(windowed_root::<MarkdownViewerHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start markdown viewer harness");
+        app.wait_for_within("Service Docs", Duration::from_secs(3))
+            .expect("rendered Markdown heading");
+        assert!(app.shows("[Architecture]"));
+        assert!(app.shows("echo hello-md"));
+        assert!(app.shows("8080"));
+
+        app.press("label:Copy")
+            .expect("press code block copy action");
+        assert_eq!(clipboard.text().as_deref(), Some("echo hello-md"));
+    }
+
+    #[test]
+    fn markdown_viewer_renders_in_terminal_idiom() {
+        let config = EngineConfig {
+            environment: Environment {
+                os: Os::MacOs,
+                idiom: Idiom::Terminal,
+                ..Default::default()
+            },
+            viewport: Size::new(Points(800.0), Points(480.0)),
+            ..EngineConfig::new(windowed_root::<MarkdownViewerHarness>().tokens(app_tokens()))
+        };
+        let mut app = Headless::start(config).expect("start terminal markdown viewer harness");
+        app.wait_for_within("Service Docs", Duration::from_secs(3))
+            .expect("terminal rendered Markdown heading");
+        assert!(app.shows("[Architecture]"));
+        assert!(app.shows("echo hello-md"));
     }
 }
