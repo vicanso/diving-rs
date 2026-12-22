@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v0.15.0](https://github.com/vicanso/diving-rs/compare/v0.14.0...v0.15.0) (2026-12-22)
+
+### Features
+
+- **ui**: adopt nsh_base TextView for Markdown rendering in file preview ([89a9784](https://github.com/vicanso/diving-rs/commit/89a9784d4b999204d67c9a9338facb5ccc4c61e0))
+- **ui**: adopt nsh_base NumberInput for arbitrary base-layer skip count in diff ([4172bc5](https://github.com/vicanso/diving-rs/commit/4172bc5bc0b9640a217aaacb385ecaa4c2a0c4bf))
+- **ui,model**: add syntax-highlighted Dockerfile diff panel in image diff workspace ([ede04e1](https://github.com/vicanso/diving-rs/commit/ede04e14e3e2eb54e6f957af5d7e5bf154f918a3))
+- **ui**: wire native macOS and Windows popup backdrops on menus, popovers, and selects ([855c310](https://github.com/vicanso/diving-rs/commit/855c31091acafc6280bbfba02b5968f7b0606897))
+
+### Performance
+
+- optimize memory layout, tree merge, diff overlay, and upgrade rustls/tokio ([f9e4aaf](https://github.com/vicanso/diving-rs/commit/f9e4aaf926e39aedb13cff7cec2e33bd01210f07))
+
+### Refactoring
+
+- **ui**: adopt nsh_base DataTable across tabular views ([137b7bc](https://github.com/vicanso/diving-rs/commit/137b7bc60c09c8c72a8b4858d1774510b69c2b8c))
+- **ui**: simplify menu trigger tooltip suppression with NSH 0.10.1 disabled reset ([b59872a](https://github.com/vicanso/diving-rs/commit/b59872ad3df569f1272f42375ad6ddc6a90c3db1))
+- **ui**: replace static scroll linear masks with NSH 0.10.1 FadingEdge ([f67285c](https://github.com/vicanso/diving-rs/commit/f67285cbeef0c9a306d359670d7d79c0c6fd1218))
+
+### Chores & Tests
+
+- **deps**: upgrade NSH to 0.10.1, replace chrono with jiff, and update dependencies ([a82f5c3](https://github.com/vicanso/diving-rs/commit/a82f5c341918b7c5138dc8536b2a0c0dff654f56))
+
+**Full Changelog**: https://github.com/vicanso/diving-rs/compare/v0.14.0...v0.15.0
+
 ## [v0.14.0](https://github.com/vicanso/diving-rs/compare/v0.13.0...v0.14.0) (2026-12-12)
 
 ### Features

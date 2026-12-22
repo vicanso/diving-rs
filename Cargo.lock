@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "diving"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bytesize",
  "clap",
@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "diving-app"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "base64 0.23.1",
  "bytesize",
@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "diving-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "diving-model"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bytesize",
  "jiff",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "diving-ui"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "base64 0.23.1",
  "bytesize",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "diving-web"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "axum",
  "axum-client-ip",
