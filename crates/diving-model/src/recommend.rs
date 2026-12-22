@@ -237,7 +237,7 @@ fn walk_leaves_single_pass<'a>(
         if item.children.is_empty() {
             // Removed entries are whiteouts, not real content — skip them.
             if item.op != Op::Removed {
-                stats.visit_leaf(path_buf.as_str(), item.size, &item.mode, layer);
+                stats.visit_leaf(path_buf.as_str(), item.size, item.mode.as_str(), layer);
             }
         } else {
             walk_leaves_single_pass(&item.children, path_buf, layer, stats);
@@ -1462,7 +1462,7 @@ mod tests {
         let file = |name: &str, size: u64| FileTreeItem {
             name: name.to_string(),
             size,
-            mode: "-rw-r--r--".to_string(),
+            mode: "-rw-r--r--".into(),
             ..Default::default()
         };
         let dir = |name: &str, children: Vec<FileTreeItem>| FileTreeItem {

@@ -1,8 +1,12 @@
 //! Pure OCI / analysis result data structures and local runtime models.
 
-use std::cmp::Reverse;
-use std::collections::BTreeMap;
-use std::ops::Bound::{Included, Unbounded};
+use std::borrow::Borrow;
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BinaryHeap};
+use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
+use std::hash::{Hash, Hasher};
+use std::ops::Deref;
+use std::str::from_utf8_unchecked;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,11 +14,241 @@ use jiff::civil::{Date, DateTime};
 use jiff::tz::Offset;
 use jiff::Timestamp;
 use rustc_hash::FxHashMap;
+use serde::de::{Error as DeError, Visitor};
 use serde::ser::SerializeStruct;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
 use crate::recommend::Recommendation;
+
+/// Compact inline `Copy` representation of a Unix file mode string (e.g. `"-rw-r--r--"`).
+/// Occupies 12 bytes with zero heap allocation while serializing identically to JSON strings.
+#[derive(Clone, Copy, Default)]
+pub struct UnixMode {
+    buf: [u8; 11],
+    len: u8,
+}
+
+impl UnixMode {
+    pub const EMPTY: Self = Self {
+        buf: [0u8; 11],
+        len: 0,
+    };
+
+    const fn from_ascii_10(bytes: &[u8; 10]) -> Self {
+        let mut buf = [0u8; 11];
+        let mut i = 0;
+        while i < 10 {
+            buf[i] = bytes[i];
+            i += 1;
+        }
+        Self { buf, len: 10 }
+    }
+
+    pub fn from_mode_str(s: &str) -> Self {
+        let bytes = s.as_bytes();
+        let mut len = bytes.len().min(11);
+        while len > 0 && !s.is_char_boundary(len) {
+            len -= 1;
+        }
+        let mut buf = [0u8; 11];
+        buf[..len].copy_from_slice(&bytes[..len]);
+        Self {
+            buf,
+            len: len as u8,
+        }
+    }
+
+    pub fn from_unix_bits(mode: u32) -> Self {
+        match mode {
+            0o100644 => return Self::from_ascii_10(b"-rw-r--r--"),
+            0o100755 => return Self::from_ascii_10(b"-rwxr-xr-x"),
+            0o120777 => return Self::from_ascii_10(b"lrwxrwxrwx"),
+            0o100600 => return Self::from_ascii_10(b"-rw-------"),
+            0o100444 => return Self::from_ascii_10(b"-r--r--r--"),
+            0o100664 => return Self::from_ascii_10(b"-rw-rw-r--"),
+            0o100775 => return Self::from_ascii_10(b"-rwxrwxr-x"),
+            0o040755 => return Self::from_ascii_10(b"drwxr-xr-x"),
+            0o100640 => return Self::from_ascii_10(b"-rw-r-----"),
+            0o100750 => return Self::from_ascii_10(b"-rwxr-x---"),
+            0o104755 => return Self::from_ascii_10(b"-rwsr-xr-x"),
+            0o100666 => return Self::from_ascii_10(b"-rw-rw-rw-"),
+            0o100777 => return Self::from_ascii_10(b"-rwxrwxrwx"),
+            _ => {}
+        }
+        let mut buf = [b'-'; 11];
+        buf[10] = 0;
+        buf[0] = match mode & 0o170000 {
+            0o040000 => b'd',
+            0o120000 => b'l',
+            0o020000 => b'c',
+            0o060000 => b'b',
+            0o010000 => b'p',
+            0o140000 => b's',
+            _ => b'-',
+        };
+        let rwx =
+            |dst: &mut [u8], bits: u32, special: bool, special_char: u8, special_upper: u8| {
+                dst[0] = if (bits & 4) != 0 { b'r' } else { b'-' };
+                dst[1] = if (bits & 2) != 0 { b'w' } else { b'-' };
+                dst[2] = match ((bits & 1) != 0, special) {
+                    (true, true) => special_char,
+                    (false, true) => special_upper,
+                    (true, false) => b'x',
+                    (false, false) => b'-',
+                };
+            };
+        rwx(
+            &mut buf[1..4],
+            (mode >> 6) & 7,
+            (mode & 0o4000) != 0,
+            b's',
+            b'S',
+        );
+        rwx(
+            &mut buf[4..7],
+            (mode >> 3) & 7,
+            (mode & 0o2000) != 0,
+            b's',
+            b'S',
+        );
+        rwx(&mut buf[7..10], mode & 7, (mode & 0o1000) != 0, b't', b'T');
+        Self { buf, len: 10 }
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        let n = (self.len as usize).min(self.buf.len());
+        // SAFETY: all constructors guarantee `n <= self.buf.len()` and valid UTF-8 in `self.buf[..n]`.
+        unsafe { from_utf8_unchecked(&self.buf[..n]) }
+    }
+}
+
+impl Deref for UnixMode {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for UnixMode {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Borrow<str> for UnixMode {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Display for UnixMode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Debug for UnixMode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl PartialEq for UnixMode {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for UnixMode {}
+
+impl PartialOrd for UnixMode {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for UnixMode {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl Hash for UnixMode {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl PartialEq<str> for UnixMode {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for UnixMode {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for UnixMode {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl From<&str> for UnixMode {
+    fn from(value: &str) -> Self {
+        Self::from_mode_str(value)
+    }
+}
+
+impl From<String> for UnixMode {
+    fn from(value: String) -> Self {
+        Self::from_mode_str(&value)
+    }
+}
+
+impl From<&String> for UnixMode {
+    fn from(value: &String) -> Self {
+        Self::from_mode_str(value)
+    }
+}
+
+impl From<UnixMode> for String {
+    fn from(value: UnixMode) -> Self {
+        value.as_str().to_owned()
+    }
+}
+
+impl Serialize for UnixMode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for UnixMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct UnixModeVisitor;
+
+        impl Visitor<'_> for UnixModeVisitor {
+            type Value = UnixMode;
+
+            fn expecting(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+                formatter.write_str("a unix mode string")
+            }
+
+            fn visit_str<E: DeError>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(UnixMode::from_mode_str(v))
+            }
+        }
+
+        deserializer.deserialize_str(UnixModeVisitor)
+    }
+}
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,9 +256,9 @@ pub struct ImageFileInfo {
     pub path: String,
     pub link: String,
     pub size: u64,
-    pub mode: String,
-    pub uid: u64,
-    pub gid: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: UnixMode,
     pub is_whiteout: Option<bool>,
     #[serde(default)]
     pub is_opaque: Option<bool>,
@@ -69,12 +303,12 @@ pub enum Op {
 pub struct FileTreeItem {
     pub name: String,
     pub link: String,
-    pub size: u64,
-    pub mode: String,
-    pub uid: u64,
-    pub gid: u64,
-    pub op: Op,
     pub children: Vec<FileTreeItem>,
+    pub size: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: UnixMode,
+    pub op: Op,
 }
 
 /// One file as it ends up in the running container: the topmost copy.
@@ -83,80 +317,321 @@ pub struct FinalFile {
     pub size: u64,
     /// 0-based index of the layer that wrote this copy.
     pub layer: usize,
-    pub mode: String,
     pub link: String,
+    pub mode: UnixMode,
+}
+
+pub(crate) enum FsEntry<'a> {
+    File {
+        layer: usize,
+        item: &'a FileTreeItem,
+    },
+    Dir(FsDir<'a>),
+}
+
+#[derive(Default)]
+pub(crate) struct FsDir<'a> {
+    pub(crate) entries: FxHashMap<&'a str, FsEntry<'a>>,
+}
+
+impl<'a> FsDir<'a> {
+    pub(crate) fn leaf_count(&self) -> usize {
+        let mut total = 0usize;
+        for entry in self.entries.values() {
+            match entry {
+                FsEntry::File { .. } => total += 1,
+                FsEntry::Dir(sub) => total += sub.leaf_count(),
+            }
+        }
+        total
+    }
+
+    pub(crate) fn direct_file_bytes(&self) -> u64 {
+        let mut total = 0u64;
+        for entry in self.entries.values() {
+            if let FsEntry::File { item, .. } = entry {
+                total = total.saturating_add(item.size);
+            }
+        }
+        total
+    }
+
+    pub(crate) fn subtree_bytes(&self) -> u64 {
+        let mut total = 0u64;
+        for entry in self.entries.values() {
+            match entry {
+                FsEntry::File { item, .. } => total = total.saturating_add(item.size),
+                FsEntry::Dir(sub) => total = total.saturating_add(sub.subtree_bytes()),
+            }
+        }
+        total
+    }
+}
+
+fn split_nonempty_segments(name: &str, skip_leading_dot: bool) -> impl Iterator<Item = &str> {
+    let mut first = true;
+    name.split('/').filter(move |seg| {
+        if seg.is_empty() || (first && skip_leading_dot && *seg == ".") {
+            return false;
+        }
+        first = false;
+        true
+    })
+}
+
+fn remove_multi_segment<'a>(mut cursor: &mut FsDir<'a>, item: &'a FileTreeItem, is_root: bool) {
+    let mut segs = split_nonempty_segments(&item.name, is_root);
+    let Some(mut current) = segs.next() else {
+        return;
+    };
+    for next in segs {
+        let Some(FsEntry::Dir(sub)) = cursor.entries.get_mut(current) else {
+            return;
+        };
+        cursor = sub;
+        current = next;
+    }
+    if item.op == Op::Removed {
+        cursor.entries.remove(current);
+    }
+    if !item.children.is_empty() {
+        if let Some(FsEntry::Dir(sub)) = cursor.entries.get_mut(current) {
+            apply_dir_removals(&item.children, sub, false);
+        }
+    }
+}
+
+fn apply_dir_removals<'a>(items: &'a [FileTreeItem], dir: &mut FsDir<'a>, is_root: bool) {
+    for item in items {
+        let name = item.name.as_str();
+        if is_root && name == "." {
+            if !item.children.is_empty() {
+                apply_dir_removals(&item.children, &mut *dir, false);
+            }
+            continue;
+        }
+        if !name.contains('/') {
+            if item.op == Op::Removed && !name.is_empty() {
+                dir.entries.remove(name);
+            }
+            if !item.children.is_empty() {
+                if let Some(FsEntry::Dir(sub)) = dir.entries.get_mut(name) {
+                    apply_dir_removals(&item.children, sub, false);
+                }
+            }
+            continue;
+        }
+        remove_multi_segment(&mut *dir, item, is_root);
+    }
+}
+
+fn ensure_dir_child<'a, 'b>(dir: &'b mut FsDir<'a>, seg: &'a str) -> &'b mut FsDir<'a> {
+    if !matches!(dir.entries.get(seg), Some(FsEntry::Dir(_))) {
+        dir.entries.insert(seg, FsEntry::Dir(FsDir::default()));
+    }
+    match dir.entries.get_mut(seg) {
+        Some(FsEntry::Dir(sub)) => sub,
+        _ => unreachable!("inserted FsDir"),
+    }
+}
+
+fn add_multi_segment<'a>(
+    mut cursor: &mut FsDir<'a>,
+    layer: usize,
+    item: &'a FileTreeItem,
+    is_root: bool,
+) {
+    let mut segs = split_nonempty_segments(&item.name, is_root);
+    let Some(mut current) = segs.next() else {
+        return;
+    };
+    for next in segs {
+        cursor = ensure_dir_child(cursor, current);
+        current = next;
+    }
+    if !item.children.is_empty() {
+        let sub = ensure_dir_child(cursor, current);
+        apply_dir_additions(&item.children, layer, sub, false);
+    } else if item.op != Op::Removed {
+        cursor
+            .entries
+            .insert(current, FsEntry::File { layer, item });
+    }
+}
+
+fn apply_dir_additions<'a>(
+    items: &'a [FileTreeItem],
+    layer: usize,
+    dir: &mut FsDir<'a>,
+    is_root: bool,
+) {
+    if dir.entries.is_empty() && !items.is_empty() {
+        dir.entries.reserve(items.len());
+    }
+    for item in items {
+        let name = item.name.as_str();
+        if is_root && name == "." {
+            if !item.children.is_empty() {
+                apply_dir_additions(&item.children, layer, &mut *dir, false);
+            }
+            continue;
+        }
+        if !name.contains('/') {
+            if !item.children.is_empty() {
+                let sub = ensure_dir_child(&mut *dir, name);
+                apply_dir_additions(&item.children, layer, sub, false);
+            } else if !name.is_empty() && item.op != Op::Removed {
+                dir.entries.insert(name, FsEntry::File { layer, item });
+            }
+            continue;
+        }
+        add_multi_segment(&mut *dir, layer, item, is_root);
+    }
+}
+
+pub(crate) fn build_fs_dir<'a>(file_tree_list: &'a [Vec<FileTreeItem>]) -> FsDir<'a> {
+    let mut root = FsDir::default();
+    for (layer, tree) in file_tree_list.iter().enumerate() {
+        if tree.is_empty() {
+            continue;
+        }
+        apply_dir_removals(tree, &mut root, true);
+        apply_dir_additions(tree, layer, &mut root, true);
+    }
+    root
+}
+
+fn cmp_dir_entry(a_name: &str, a_is_dir: bool, b_name: &str, b_is_dir: bool) -> Ordering {
+    let min_len = a_name.len().min(b_name.len());
+    match a_name.as_bytes()[..min_len].cmp(&b_name.as_bytes()[..min_len]) {
+        Ordering::Equal if a_name.len() != b_name.len() => {
+            let next_a = if a_name.len() > min_len {
+                Some(a_name.as_bytes()[min_len])
+            } else if a_is_dir {
+                Some(b'/')
+            } else {
+                None
+            };
+            let next_b = if b_name.len() > min_len {
+                Some(b_name.as_bytes()[min_len])
+            } else if b_is_dir {
+                Some(b'/')
+            } else {
+                None
+            };
+            next_a.cmp(&next_b)
+        }
+        other => other,
+    }
+}
+
+fn flatten_fs_dir(dir: &FsDir<'_>, path_buf: &mut String, out: &mut Vec<(String, FinalFile)>) {
+    if dir.entries.is_empty() {
+        return;
+    }
+    let mut sorted: Vec<(&str, &FsEntry<'_>)> = dir.entries.iter().map(|(&k, v)| (k, v)).collect();
+    sorted.sort_unstable_by(|&(ka, va), &(kb, vb)| {
+        cmp_dir_entry(
+            ka,
+            matches!(va, FsEntry::Dir(_)),
+            kb,
+            matches!(vb, FsEntry::Dir(_)),
+        )
+    });
+
+    for (seg, entry) in sorted {
+        let saved = path_buf.len();
+        if saved > 0 {
+            path_buf.push('/');
+        }
+        path_buf.push_str(seg);
+        match entry {
+            FsEntry::File { layer, item } => {
+                if !path_buf.is_empty() {
+                    out.push((
+                        path_buf.clone(),
+                        FinalFile {
+                            size: item.size,
+                            layer: *layer,
+                            link: item.link.clone(),
+                            mode: item.mode,
+                        },
+                    ));
+                }
+            }
+            FsEntry::Dir(sub) => flatten_fs_dir(sub, path_buf, out),
+        }
+        path_buf.truncate(saved);
+    }
+}
+
+/// Build the merged final filesystem sorted by path without BTreeMap node overhead.
+pub(crate) fn final_filesystem_vec(
+    file_tree_list: &[Vec<FileTreeItem>],
+) -> Vec<(String, FinalFile)> {
+    let root = build_fs_dir(file_tree_list);
+    let mut out = Vec::with_capacity(root.leaf_count());
+    let mut path_buf = String::with_capacity(128);
+    flatten_fs_dir(&root, &mut path_buf, &mut out);
+    debug_assert!(out.is_sorted_by(|(a, _), (b, _)| a <= b));
+    out
+}
+
+/// Return up to `limit` largest non-empty files in the final filesystem, sorted descending by size.
+pub(crate) fn top_final_files(
+    file_tree_list: &[Vec<FileTreeItem>],
+    limit: usize,
+) -> Vec<(String, u64, usize)> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let root = build_fs_dir(file_tree_list);
+    let mut heap: BinaryHeap<Reverse<(u64, usize, String)>> = BinaryHeap::with_capacity(limit + 1);
+    let mut path_buf = String::with_capacity(128);
+
+    fn visit(
+        dir: &FsDir<'_>,
+        path_buf: &mut String,
+        limit: usize,
+        heap: &mut BinaryHeap<Reverse<(u64, usize, String)>>,
+    ) {
+        for (&seg, entry) in &dir.entries {
+            let saved = path_buf.len();
+            if saved > 0 {
+                path_buf.push('/');
+            }
+            path_buf.push_str(seg);
+            match entry {
+                FsEntry::File { layer, item } => {
+                    if item.size > 0 && !path_buf.is_empty() {
+                        if heap.len() < limit {
+                            heap.push(Reverse((item.size, *layer, path_buf.clone())));
+                        } else if let Some(&Reverse((min_sz, _, _))) = heap.peek() {
+                            if item.size > min_sz {
+                                heap.pop();
+                                heap.push(Reverse((item.size, *layer, path_buf.clone())));
+                            }
+                        }
+                    }
+                }
+                FsEntry::Dir(sub) => visit(sub, path_buf, limit, heap),
+            }
+            path_buf.truncate(saved);
+        }
+    }
+
+    visit(&root, &mut path_buf, limit, &mut heap);
+    let mut out: Vec<(String, u64, usize)> = heap
+        .into_iter()
+        .map(|Reverse((size, layer, path))| (path, size, layer))
+        .collect();
+    out.sort_by_key(|(_, size, _)| Reverse(*size));
+    out
 }
 
 /// The filesystem a container sees, from the per-layer file trees.
 pub fn final_filesystem(file_tree_list: &[Vec<FileTreeItem>]) -> BTreeMap<String, FinalFile> {
-    let mut files: BTreeMap<String, FinalFile> = BTreeMap::new();
-    let mut path_buf = String::with_capacity(128);
-    let mut prefix_buf = String::with_capacity(128);
-    let mut removed: Vec<String> = Vec::new();
-    let mut added: Vec<(String, &FileTreeItem)> = Vec::new();
-    for (layer, tree) in file_tree_list.iter().enumerate() {
-        removed.clear();
-        added.clear();
-        path_buf.clear();
-        collect_layer_entries(tree, &mut path_buf, &mut removed, &mut added);
-        for path in removed.drain(..) {
-            remove_subtree(&mut files, &path, &mut prefix_buf);
-        }
-        for (path, item) in added.drain(..) {
-            files.insert(
-                path,
-                FinalFile {
-                    size: item.size,
-                    layer,
-                    mode: item.mode.clone(),
-                    link: item.link.clone(),
-                },
-            );
-        }
-    }
-    files
-}
-
-fn remove_subtree(files: &mut BTreeMap<String, FinalFile>, path: &str, prefix_buf: &mut String) {
-    files.remove(path);
-    prefix_buf.clear();
-    prefix_buf.push_str(path);
-    prefix_buf.push('/');
-    let doomed: Vec<String> = files
-        .range::<str, _>((Included(prefix_buf.as_str()), Unbounded))
-        .take_while(|(p, _)| p.starts_with(prefix_buf.as_str()))
-        .map(|(p, _)| p.clone())
-        .collect();
-    for p in doomed {
-        files.remove(&p);
-    }
-}
-
-fn collect_layer_entries<'a>(
-    items: &'a [FileTreeItem],
-    path_buf: &mut String,
-    removed: &mut Vec<String>,
-    added: &mut Vec<(String, &'a FileTreeItem)>,
-) {
-    for item in items {
-        let saved_len = path_buf.len();
-        let is_root_dot = saved_len == 0 && item.name == ".";
-        if !is_root_dot && !item.name.is_empty() {
-            if saved_len > 0 {
-                path_buf.push('/');
-            }
-            path_buf.push_str(&item.name);
-        }
-        if item.op == Op::Removed && !path_buf.is_empty() {
-            removed.push(path_buf.clone());
-        }
-        if !item.children.is_empty() {
-            collect_layer_entries(&item.children, path_buf, removed, added);
-        } else if !path_buf.is_empty() && item.op != Op::Removed {
-            added.push((path_buf.clone(), item));
-        }
-        path_buf.truncate(saved_len);
-    }
+    final_filesystem_vec(file_tree_list).into_iter().collect()
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -208,11 +683,11 @@ pub struct RuntimeCompat {
 #[serde(rename_all = "camelCase")]
 pub struct BigModifiedFileInfo {
     pub path: String,
-    pub size: u64,
     pub digest: String,
-    pub mode: String,
-    pub uid: u64,
-    pub gid: u64,
+    pub size: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: UnixMode,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]

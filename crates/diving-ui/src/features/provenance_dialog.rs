@@ -224,12 +224,12 @@ mod tests {
             }],
             file_tree_list: vec![vec![FileTreeItem {
                 name: "etc".to_owned(),
-                mode: "drwxr-xr-x".to_owned(),
+                mode: "drwxr-xr-x".into(),
                 children: vec![FileTreeItem {
                     name: "app.conf".to_owned(),
                     size: 42,
                     op: Op::Added,
-                    mode: "-rw-r--r--".to_owned(),
+                    mode: "-rw-r--r--".into(),
                     ..Default::default()
                 }],
                 ..Default::default()

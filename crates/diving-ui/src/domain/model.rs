@@ -17,8 +17,9 @@ use diving_model::{
     DockerAnalyzeResult, DockerAnalyzeSummary, FilePreviewKind, FilePreviewResponse, FileTreeItem,
     ImageDiff, ImageLayer, LocalContainerImage, Op, REGISTRY_LOCAL_CONTAINER,
     REGISTRY_LOCAL_DOCKER, REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN, Recommendation,
-    RuntimeCompat, detect_code_language as core_detect_code_language, format_archive_text,
-    format_media_text, format_structured_text, parse_image_info, registry_host,
+    RuntimeCompat, UnixMode, contains_ignore_case,
+    detect_code_language as core_detect_code_language, format_archive_text, format_media_text,
+    format_structured_text, parse_image_info, registry_host,
 };
 use serde::{Deserialize, Serialize};
 
@@ -597,9 +598,9 @@ pub struct FileTreeRow {
     pub key: String,
     pub name: String,
     pub link: String,
-    pub mode: String,
-    pub uid: u64,
-    pub gid: u64,
+    pub mode: UnixMode,
+    pub uid: u32,
+    pub gid: u32,
     pub size: u64,
     pub op: Op,
     pub depth: usize,
@@ -691,18 +692,23 @@ pub struct IndexedTree {
 /// Precomputed node in an [`IndexedTree`].
 #[derive(Debug, Clone)]
 pub struct IndexedTreeNode {
-    pub key: String,
-    pub key_lower: String,
-    pub name: String,
-    pub name_lower: String,
-    pub link: String,
-    pub mode: String,
-    pub uid: u64,
-    pub gid: u64,
+    pub key: Box<str>,
+    name_start: u32,
+    pub link: Box<str>,
+    pub mode: UnixMode,
+    pub uid: u32,
+    pub gid: u32,
     pub size: u64,
     pub op: Op,
     pub has_modified_or_removed: bool,
-    pub children: Vec<IndexedTreeNode>,
+    pub children: Box<[IndexedTreeNode]>,
+}
+
+impl IndexedTreeNode {
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.key[self.name_start as usize..]
+    }
 }
 
 fn join_tree_key(prefix: &str, name: &str) -> String {
@@ -719,23 +725,24 @@ pub fn build_indexed_tree(roots: &[FileTreeItem]) -> IndexedTree {
         items: &[FileTreeItem],
         prefix: &str,
         max_size: &mut u64,
-    ) -> Vec<IndexedTreeNode> {
+    ) -> Box<[IndexedTreeNode]> {
         let mut out = Vec::with_capacity(items.len());
         for item in items {
             *max_size = (*max_size).max(item.size);
             let key = join_tree_key(prefix, &item.name);
-            let key_lower = key.to_ascii_lowercase();
-            let name_lower = item.name.to_ascii_lowercase();
+            let name_start = key
+                .len()
+                .saturating_sub(item.name.len())
+                .try_into()
+                .unwrap_or(0);
             let children = index_nodes(&item.children, &key, max_size);
             let has_mod = matches!(item.op, Op::Modified | Op::Removed)
                 || children.iter().any(|c| c.has_modified_or_removed);
             out.push(IndexedTreeNode {
-                key,
-                key_lower,
-                name: item.name.clone(),
-                name_lower,
-                link: item.link.clone(),
-                mode: item.mode.clone(),
+                key: key.into_boxed_str(),
+                name_start,
+                link: item.link.as_str().into(),
+                mode: item.mode,
                 uid: item.uid,
                 gid: item.gid,
                 size: item.size,
@@ -744,18 +751,18 @@ pub fn build_indexed_tree(roots: &[FileTreeItem]) -> IndexedTree {
                 children,
             });
         }
-        out
+        out.into_boxed_slice()
     }
     let mut max_size = 0_u64;
     let indexed_roots = index_nodes(roots, "", &mut max_size);
     IndexedTree {
-        roots: indexed_roots,
+        roots: indexed_roots.into_vec(),
         max_size: max_size.max(1),
     }
 }
 
 fn indexed_matches_keyword(node: &IndexedTreeNode, keyword_lower: &str) -> bool {
-    if node.key_lower.contains(keyword_lower) || node.name_lower.contains(keyword_lower) {
+    if contains_ignore_case(&node.key, keyword_lower) {
         return true;
     }
     node.children
@@ -806,7 +813,7 @@ pub fn flatten_indexed_tree(
                 continue;
             }
             let mut item = raw_item;
-            let mut display_name = raw_item.name.clone();
+            let mut display_name = raw_item.name().to_owned();
             let mut is_dir = !item.children.is_empty();
 
             if filter.compact_paths && is_dir && display_name != "." {
@@ -818,25 +825,25 @@ pub fn flatten_indexed_tree(
                     {
                         break;
                     }
-                    display_name = format!("{display_name}/{}", only_child.name);
+                    display_name = format!("{display_name}/{}", only_child.name());
                     item = only_child;
                 }
                 is_dir = !item.children.is_empty();
             }
 
             let is_expanded = is_dir
-                && !collapsed_set.contains(&item.key)
+                && !collapsed_set.contains(&*item.key)
                 && (!keyword_lower.is_empty()
                     || filter.expand_all
-                    || expanded_set.contains(&item.key));
+                    || expanded_set.contains(&*item.key));
 
             let ratio = ((item.size as f64) / (max_size as f64)).clamp(0.0, 1.0) as f32;
             let insert_idx = out.len();
             out.push(FileTreeRow {
-                key: item.key.clone(),
+                key: item.key.as_ref().to_owned(),
                 name: display_name,
-                link: item.link.clone(),
-                mode: item.mode.clone(),
+                link: item.link.as_ref().to_owned(),
+                mode: item.mode,
                 uid: item.uid,
                 gid: item.gid,
                 size: item.size,
@@ -1013,7 +1020,7 @@ impl FilePreviewContent {
                 if let Some(meta) = resp.image {
                     Self::Image {
                         meta,
-                        data_uri: image_data_uri,
+                        data_uri: image_data_uri.or(resp.data_uri),
                         hex_dump: resp.content,
                         shown_bytes,
                         total_size: resp.size,
@@ -1336,9 +1343,10 @@ pub fn search_file_provenance(
         return Vec::new();
     }
     let mut hits = Vec::new();
+    let mut path_buf = String::with_capacity(128);
     fn walk(
         items: &[FileTreeItem],
-        prefix: &str,
+        path_buf: &mut String,
         layer_index: usize,
         layer_cmd: &str,
         q: &str,
@@ -1349,20 +1357,33 @@ pub fn search_file_provenance(
             if hits.len() >= limit {
                 return;
             }
-            let key = join_tree_key(prefix, &item.name);
+            let saved = path_buf.len();
+            if !path_buf.is_empty() {
+                path_buf.push('/');
+            }
+            path_buf.push_str(&item.name);
             if item.children.is_empty() {
-                if key.to_ascii_lowercase().contains(q) {
+                if contains_ignore_case(path_buf, q) {
                     hits.push(FileProvenanceHit {
                         layer_index,
-                        path: key,
+                        path: path_buf.clone(),
                         size: item.size,
                         op: item.op.clone(),
                         layer_cmd: layer_cmd.to_owned(),
                     });
                 }
             } else {
-                walk(&item.children, &key, layer_index, layer_cmd, q, limit, hits);
+                walk(
+                    &item.children,
+                    path_buf,
+                    layer_index,
+                    layer_cmd,
+                    q,
+                    limit,
+                    hits,
+                );
             }
+            path_buf.truncate(saved);
         }
     }
     for (layer_index, tree) in res.file_tree_list.iter().enumerate() {
@@ -1374,7 +1395,8 @@ pub fn search_file_provenance(
             .get(layer_index)
             .map(|l| classify_layer_opcode(&l.cmd).1)
             .unwrap_or_default();
-        walk(tree, "", layer_index, &cmd, &q, limit, &mut hits);
+        path_buf.clear();
+        walk(tree, &mut path_buf, layer_index, &cmd, &q, limit, &mut hits);
     }
     hits
 }
@@ -1424,7 +1446,7 @@ mod tests {
             name: name.to_owned(),
             size,
             op,
-            mode: "-rw-r--r--".to_owned(),
+            mode: "-rw-r--r--".into(),
             ..Default::default()
         }
     }
@@ -1434,7 +1456,7 @@ mod tests {
             name: name.to_owned(),
             size,
             op,
-            mode: "drwxr-xr-x".to_owned(),
+            mode: "drwxr-xr-x".into(),
             children,
             ..Default::default()
         }

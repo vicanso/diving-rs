@@ -602,7 +602,7 @@ fn big_files_panel(res: Arc<DockerAnalyzeResult>, lang: Signal<UiLang>) -> impl 
                             .map(|(idx, item)| {
                                 let path = item.path.clone();
                                 let size = format_bytes(item.size);
-                                let mode = item.mode.clone();
+                                let mode = item.mode.as_str().to_owned();
                                 view()
                                     .flex_row()
                                     .items_center()

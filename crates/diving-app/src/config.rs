@@ -656,6 +656,7 @@ fn build_local_analyzer(
         .registries(registries)
         .singleflight(singleflight)
         .memory_cache_ttl(memory_cache_ttl)
+        .background_cache_writes(!memory_cache_ttl.is_zero())
         .sensitive_patterns(load_user_sensitive_patterns(&loaded.config_dir));
     if let Some(concurrency) = loaded.config.layer_concurrency() {
         builder = builder.layer_concurrency(concurrency);
@@ -694,13 +695,15 @@ pub fn build_web_analyzer(
     let allowlist = loaded.config.registry_allowlist();
     let registries = resolve_runtime_registries(loaded)
         .map_err(|message| CoreError::InvalidConfig { message })?;
+    let memory_ttl = loaded.config.analysis_memory_ttl();
     let mut builder = Analyzer::builder()
         .cache(cache_config_from(loaded))
         .http_client(http_client)
         .use_docker_config(true)
         .registries(registries)
         .singleflight(true)
-        .memory_cache_ttl(loaded.config.analysis_memory_ttl())
+        .memory_cache_ttl(memory_ttl)
+        .background_cache_writes(!memory_ttl.is_zero())
         .sensitive_patterns(load_user_sensitive_patterns(&loaded.config_dir));
 
     if allowlist.is_empty() {

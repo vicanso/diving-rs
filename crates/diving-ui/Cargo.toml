@@ -19,6 +19,7 @@ jiff = { version = "1.1.1", default-features = false, features = ["std", "perf-i
 log = "0.4"
 nsh-base = { workspace = true }
 nsh-core = { workspace = true }
+rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -17,8 +17,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use bytesize::ByteSize;
 use diving_core::{
-    is_safe_blob_id, parse_image_info, resolve_explicit_credentials, to_diff_markdown, to_markdown,
-    AnalyzeOptions, DockerAnalyzeResult, FileTreeItem, Lang, Op, REGISTRY_LOCAL_FILE,
+    contains_ignore_case, is_safe_blob_id, parse_image_info, resolve_explicit_credentials,
+    to_diff_markdown, to_markdown, AnalyzeOptions, DockerAnalyzeResult, FileTreeItem, Lang, Op,
+    REGISTRY_LOCAL_FILE,
 };
 use http::{header, StatusCode};
 use rmcp::handler::server::wrapper::Parameters;
@@ -29,6 +30,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{schemars, tool, tool_handler, tool_router, RoleServer, ServerHandler};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cmp::Reverse;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -518,61 +520,99 @@ fn op_name(op: &Op) -> &'static str {
     }
 }
 
-fn collect_files(
-    items: &[FileTreeItem],
+fn dir_may_match_prefix(dir_path: &str, prefix: &str) -> bool {
+    if prefix.is_empty() || dir_path.is_empty() {
+        return true;
+    }
+    dir_path == prefix
+        || dir_path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+        || prefix
+            .strip_prefix(dir_path)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn path_matches_prefix(path: &str, prefix: &str) -> bool {
+    prefix.is_empty()
+        || path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+struct FileHit<'a> {
+    seq: usize,
     layer: usize,
-    parent: &str,
-    query: &FileQuery,
-    out: &mut Vec<FileRow>,
+    path: String,
+    item: &'a FileTreeItem,
+}
+
+fn collect_matching_files<'a>(
+    items: &'a [FileTreeItem],
+    layer: usize,
+    path_buf: &mut String,
+    prefix: &str,
+    keyword_lower: &str,
+    min_size: Option<u64>,
+    on_match: &mut impl FnMut(usize, &str, &'a FileTreeItem),
 ) {
     for item in items {
-        let path = if parent.is_empty() {
-            item.name.clone()
-        } else {
-            format!("{parent}/{}", item.name)
-        };
+        let saved = path_buf.len();
+        let skipped_dot = path_buf.is_empty() && item.name == ".";
+        if !skipped_dot {
+            if !path_buf.is_empty() {
+                path_buf.push('/');
+            }
+            path_buf.push_str(&item.name);
+        }
+
         if !item.children.is_empty() {
-            collect_files(&item.children, layer, &path, query, out);
-            continue;
-        }
-        // Directory entries never reach the tree (`collect_tar_entries`
-        // drops them); the one nameless leaf is an opaque whiteout on the
-        // image root, which has no path to show.
-        if item.name.is_empty() {
-            continue;
-        }
-        let path = normalize_path(&path).to_string();
-        if query.min_size.is_some_and(|min| item.size < min) {
-            continue;
-        }
-        if let Some(prefix) = query.path_prefix.as_deref().map(normalize_path) {
-            let prefix = prefix.trim_end_matches('/');
-            let under = path == prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| prefix.is_empty() || rest.starts_with('/'));
-            if !under {
-                continue;
+            let dir_norm = normalize_path(path_buf);
+            if dir_may_match_prefix(dir_norm, prefix) {
+                collect_matching_files(
+                    &item.children,
+                    layer,
+                    path_buf,
+                    prefix,
+                    keyword_lower,
+                    min_size,
+                    on_match,
+                );
+            }
+        } else if !item.name.is_empty() {
+            let leaf = normalize_path(path_buf);
+            let min_ok = min_size.is_none_or(|min| item.size >= min);
+            if min_ok
+                && path_matches_prefix(leaf, prefix)
+                && (keyword_lower.is_empty() || contains_ignore_case(leaf, keyword_lower))
+            {
+                on_match(layer, leaf, item);
             }
         }
-        if let Some(keyword) = query.keyword.as_deref() {
-            if !path.to_lowercase().contains(&keyword.to_lowercase()) {
-                continue;
-            }
-        }
-        out.push(FileRow {
-            layer: layer + 1,
-            path,
-            size: item.size,
-            mode: item.mode.clone(),
-            op: op_name(&item.op),
-            link: item.link.clone(),
-        });
+
+        path_buf.truncate(saved);
     }
 }
 
-fn list_files_in(trees: &[Vec<FileTreeItem>], query: &FileQuery) -> Result<FilePage, String> {
-    let mut rows = vec![];
+fn visit_layer_trees<'a>(
+    trees: &'a [Vec<FileTreeItem>],
+    query: &FileQuery,
+    mut on_match: impl FnMut(usize, &str, &'a FileTreeItem),
+) -> Result<(), String> {
+    let prefix = query
+        .path_prefix
+        .as_deref()
+        .map(normalize_path)
+        .map(|p| p.trim_end_matches('/'))
+        .unwrap_or("");
+    let keyword_lower = query
+        .keyword
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let mut path_buf = String::with_capacity(128);
+
     match query.layer {
         Some(layer) => {
             let index = layer_slot(layer, trees.len()).ok_or_else(|| {
@@ -581,23 +621,86 @@ fn list_files_in(trees: &[Vec<FileTreeItem>], query: &FileQuery) -> Result<FileP
                     trees.len()
                 )
             })?;
-            collect_files(&trees[index], index, "", query, &mut rows);
+            collect_matching_files(
+                &trees[index],
+                index,
+                &mut path_buf,
+                prefix,
+                &keyword_lower,
+                query.min_size,
+                &mut on_match,
+            );
         }
         None => {
             for (index, tree) in trees.iter().enumerate() {
-                collect_files(tree, index, "", query, &mut rows);
+                path_buf.clear();
+                collect_matching_files(
+                    tree,
+                    index,
+                    &mut path_buf,
+                    prefix,
+                    &keyword_lower,
+                    query.min_size,
+                    &mut on_match,
+                );
             }
         }
     }
-    if query.sort_by_size {
-        rows.sort_by_key(|row| std::cmp::Reverse(row.size));
+    Ok(())
+}
+
+fn build_file_row(layer: usize, path: String, item: &FileTreeItem) -> FileRow {
+    FileRow {
+        layer: layer + 1,
+        path,
+        size: item.size,
+        mode: item.mode.as_str().to_owned(),
+        op: op_name(&item.op),
+        link: item.link.clone(),
     }
-    let total = rows.len();
-    let files = rows
-        .into_iter()
-        .skip(query.offset)
-        .take(query.limit)
-        .collect();
+}
+
+fn list_files_in(trees: &[Vec<FileTreeItem>], query: &FileQuery) -> Result<FilePage, String> {
+    if !query.sort_by_size {
+        let mut total = 0usize;
+        let mut files = Vec::with_capacity(query.limit.min(DEFAULT_LIST_LIMIT));
+        visit_layer_trees(trees, query, |layer, leaf, item| {
+            if total >= query.offset && files.len() < query.limit {
+                files.push(build_file_row(layer, leaf.to_owned(), item));
+            }
+            total += 1;
+        })?;
+        return Ok(FilePage {
+            total,
+            offset: query.offset,
+            files,
+        });
+    }
+
+    let mut hits: Vec<FileHit<'_>> = Vec::new();
+    visit_layer_trees(trees, query, |layer, leaf, item| {
+        let seq = hits.len();
+        hits.push(FileHit {
+            seq,
+            layer,
+            path: leaf.to_owned(),
+            item,
+        });
+    })?;
+    let total = hits.len();
+    let end = query.offset.saturating_add(query.limit).min(total);
+    let files = if query.offset >= end {
+        Vec::new()
+    } else {
+        if end < hits.len() {
+            hits.select_nth_unstable_by_key(end - 1, |h| (Reverse(h.item.size), h.seq));
+        }
+        hits[..end].sort_unstable_by_key(|h| (Reverse(h.item.size), h.seq));
+        hits[query.offset..end]
+            .iter()
+            .map(|h| build_file_row(h.layer, h.path.clone(), h.item))
+            .collect()
+    };
     Ok(FilePage {
         total,
         offset: query.offset,
@@ -693,7 +796,7 @@ mod tests {
         FileTreeItem {
             name: name.to_string(),
             size,
-            mode: "-rw-r--r--".to_string(),
+            mode: "-rw-r--r--".into(),
             op,
             ..Default::default()
         }

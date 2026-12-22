@@ -453,7 +453,7 @@ pub(crate) fn scan_layers(
                             path: file.path.clone(),
                             size: file.size,
                             digest: digest.clone(),
-                            mode: file.mode.clone(),
+                            mode: file.mode,
                             uid: file.uid,
                             gid: file.gid,
                         });
@@ -506,17 +506,27 @@ pub(crate) fn scan_layers(
                 image_total_size += info.unpack_size;
 
                 let mut ops = Vec::with_capacity(info.files.len());
-                for file in &info.files {
-                    if file.is_whiteout.is_some() {
-                        ops.push(Op::Removed);
-                    } else {
-                        let clean = normalize_tar_path(&file.path);
-                        if modified_paths.contains(clean)
-                            || modified_paths.contains(file.path.as_str())
-                        {
-                            ops.push(Op::Modified);
+                if modified_paths.is_empty() {
+                    for file in &info.files {
+                        ops.push(if file.is_whiteout.is_some() {
+                            Op::Removed
                         } else {
-                            ops.push(Op::None);
+                            Op::None
+                        });
+                    }
+                } else {
+                    for file in &info.files {
+                        if file.is_whiteout.is_some() {
+                            ops.push(Op::Removed);
+                        } else {
+                            let clean = normalize_tar_path(&file.path);
+                            if modified_paths.contains(clean)
+                                || modified_paths.contains(file.path.as_str())
+                            {
+                                ops.push(Op::Modified);
+                            } else {
+                                ops.push(Op::None);
+                            }
                         }
                     }
                 }

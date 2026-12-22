@@ -1,8 +1,9 @@
 use diving_model::{
     BigModifiedFileInfo, DockerAnalyzeResult, DuplicateGroup, DuplicatePath, FileTreeItem,
     ImageFileInfo, ImageFileSummary, ImageLayer, Op, Recommendation, RuntimeCompat,
-    SensitiveFileInfo, UnstrippedBinary,
+    SensitiveFileInfo, UnixMode, UnstrippedBinary,
 };
+use rustc_hash::FxHashMap;
 use std::result::Result as StdResult;
 use std::str::from_utf8;
 
@@ -173,9 +174,9 @@ impl BinWriter {
         self.write_str(&f.path);
         self.write_str(&f.link);
         self.write_varint(f.size);
-        self.write_mode(&f.mode);
-        self.write_varint(f.uid);
-        self.write_varint(f.gid);
+        self.write_mode(f.mode.as_str());
+        self.write_varint(u64::from(f.uid));
+        self.write_varint(u64::from(f.gid));
         self.write_opt_bool(f.is_whiteout);
         self.write_opt_bool(f.is_opaque);
     }
@@ -186,9 +187,9 @@ impl BinWriter {
             self.write_str(&item.name);
             self.write_str(&item.link);
             self.write_varint(item.size);
-            self.write_mode(&item.mode);
-            self.write_varint(item.uid);
-            self.write_varint(item.gid);
+            self.write_mode(item.mode.as_str());
+            self.write_varint(u64::from(item.uid));
+            self.write_varint(u64::from(item.gid));
             self.write_u8(op_to_u8(&item.op));
             self.write_file_tree(&item.children);
         }
@@ -315,12 +316,17 @@ impl<'a> BinReader<'a> {
         }
     }
 
-    fn read_mode(&mut self) -> DecodeResult<String> {
+    fn read_mode(&mut self) -> DecodeResult<UnixMode> {
         let tag = self.read_u8()?;
         if tag == 255 {
-            self.read_str()
+            let len = self.read_vec_len()?;
+            let end = self.pos + len;
+            let slice = &self.data[self.pos..end];
+            self.pos = end;
+            let s = from_utf8(slice).map_err(|_| DecodeError)?;
+            Ok(UnixMode::from_mode_str(s))
         } else if let Some(&mode) = COMMON_MODES.get(tag as usize) {
-            Ok(mode.to_owned())
+            Ok(UnixMode::from_mode_str(mode))
         } else {
             Err(DecodeError)
         }
@@ -341,8 +347,8 @@ impl<'a> BinReader<'a> {
             link: self.read_str()?,
             size: self.read_varint()?,
             mode: self.read_mode()?,
-            uid: self.read_varint()?,
-            gid: self.read_varint()?,
+            uid: u32::try_from(self.read_varint()?).unwrap_or(u32::MAX),
+            gid: u32::try_from(self.read_varint()?).unwrap_or(u32::MAX),
             is_whiteout: self.read_opt_bool()?,
             is_opaque: self.read_opt_bool()?,
         })
@@ -360,8 +366,8 @@ impl<'a> BinReader<'a> {
                 link: self.read_str()?,
                 size: self.read_varint()?,
                 mode: self.read_mode()?,
-                uid: self.read_varint()?,
-                gid: self.read_varint()?,
+                uid: u32::try_from(self.read_varint()?).unwrap_or(u32::MAX),
+                gid: u32::try_from(self.read_varint()?).unwrap_or(u32::MAX),
                 op: op_from_u8(self.read_u8()?)?,
                 children: self.read_file_tree(depth + 1)?,
             });
@@ -397,17 +403,27 @@ fn op_from_u8(v: u8) -> DecodeResult<Op> {
     }
 }
 
-pub(crate) fn encode_layer_data(data: &CachedLayerData) -> Vec<u8> {
-    let est = 128 + data.files.len() * 48 + data.file_hashes.len() * 64;
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_layer_data_ref(
+    schema_version: u32,
+    size: u64,
+    unpack_size: u64,
+    files: &[ImageFileInfo],
+    os_release: Option<&(String, Vec<u8>)>,
+    content_secrets: &[(String, u64, String)],
+    file_hashes: &[(String, [u8; 32])],
+    unstripped_candidates: &[LayerUnstrippedEntry],
+) -> Vec<u8> {
+    let est = 128 + files.len() * 48 + file_hashes.len() * 64;
     let mut w = BinWriter::with_capacity(est);
-    w.write_u32(data.schema_version);
-    w.write_varint(data.size);
-    w.write_varint(data.unpack_size);
-    w.write_usize(data.files.len());
-    for f in &data.files {
+    w.write_u32(schema_version);
+    w.write_varint(size);
+    w.write_varint(unpack_size);
+    w.write_usize(files.len());
+    for f in files {
         w.write_file_info(f);
     }
-    match &data.os_release {
+    match os_release {
         None => w.write_u8(0),
         Some((path, bytes)) => {
             w.write_u8(1);
@@ -415,25 +431,39 @@ pub(crate) fn encode_layer_data(data: &CachedLayerData) -> Vec<u8> {
             w.write_bytes(bytes);
         }
     }
-    w.write_usize(data.content_secrets.len());
-    for (p, sz, reason) in &data.content_secrets {
+    w.write_usize(content_secrets.len());
+    for (p, sz, reason) in content_secrets {
         w.write_str(p);
         w.write_varint(*sz);
         w.write_str(reason);
     }
-    w.write_usize(data.file_hashes.len());
-    for (p, h) in &data.file_hashes {
+    w.write_usize(file_hashes.len());
+    for (p, h) in file_hashes {
         w.write_str(p);
         w.write_fixed32(h);
     }
-    w.write_usize(data.unstripped_candidates.len());
-    for u in &data.unstripped_candidates {
+    w.write_usize(unstripped_candidates.len());
+    for u in unstripped_candidates {
         w.write_str(&u.path);
         w.write_varint(u.size);
         w.write_varint(u.debug_bytes);
         w.write_varint(u.symbol_bytes);
     }
     w.buf
+}
+
+#[cfg(test)]
+pub(crate) fn encode_layer_data(data: &CachedLayerData) -> Vec<u8> {
+    encode_layer_data_ref(
+        data.schema_version,
+        data.size,
+        data.unpack_size,
+        &data.files,
+        data.os_release.as_ref(),
+        &data.content_secrets,
+        &data.file_hashes,
+        &data.unstripped_candidates,
+    )
 }
 
 pub(crate) fn decode_layer_data(bytes: &[u8]) -> DecodeResult<CachedLayerData> {
@@ -543,9 +573,9 @@ pub(crate) fn encode_analysis_ref(
         w.write_str(&b.path);
         w.write_varint(b.size);
         w.write_str(&b.digest);
-        w.write_mode(&b.mode);
-        w.write_varint(b.uid);
-        w.write_varint(b.gid);
+        w.write_mode(b.mode.as_str());
+        w.write_varint(u64::from(b.uid));
+        w.write_varint(u64::from(b.gid));
     }
 
     w.write_usize(result.sensitive_files.len());
@@ -671,8 +701,8 @@ pub(crate) fn decode_analysis(bytes: &[u8]) -> DecodeResult<CachedAnalysisData> 
             size: r.read_varint()?,
             digest: r.read_str()?,
             mode: r.read_mode()?,
-            uid: r.read_varint()?,
-            gid: r.read_varint()?,
+            uid: u32::try_from(r.read_varint()?).unwrap_or(u32::MAX),
+            gid: u32::try_from(r.read_varint()?).unwrap_or(u32::MAX),
         });
     }
 
@@ -836,6 +866,34 @@ pub(crate) fn decode_probe_data(bytes: &[u8]) -> DecodeResult<(u32, CachedProbeD
     Ok((schema_version, probe))
 }
 
+pub(crate) fn encode_diff_hashes(
+    schema_version: u32,
+    hashes: &FxHashMap<String, String>,
+) -> Vec<u8> {
+    let mut w = BinWriter::with_capacity(32 + hashes.len() * 96);
+    w.write_u32(schema_version);
+    w.write_usize(hashes.len());
+    for (path, hex) in hashes {
+        w.write_str(path);
+        w.write_str(hex);
+    }
+    w.buf
+}
+
+pub(crate) fn decode_diff_hashes(bytes: &[u8]) -> DecodeResult<(u32, FxHashMap<String, String>)> {
+    let mut r = BinReader::new(bytes);
+    let schema_version = r.read_u32()?;
+    let len = r.read_vec_len()?;
+    let mut out = FxHashMap::with_capacity_and_hasher(len, Default::default());
+    for _ in 0..len {
+        let path = r.read_str()?;
+        let hex = r.read_str()?;
+        out.insert(path, hex);
+    }
+    r.finish()?;
+    Ok((schema_version, out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,7 +969,7 @@ mod tests {
                 name: "app".into(),
                 link: String::new(),
                 size: 200,
-                mode: String::new(),
+                mode: UnixMode::default(),
                 uid: 0,
                 gid: 0,
                 op: Op::Added,
@@ -1019,5 +1077,17 @@ mod tests {
             assert_eq!(ver, 1);
             assert_eq!(dec, probe);
         }
+    }
+
+    #[test]
+    fn diff_hashes_codec_round_trips() {
+        let mut hashes = FxHashMap::default();
+        hashes.insert("usr/bin/a".into(), "deadbeef".repeat(8));
+        hashes.insert("etc/conf".into(), "01234567".repeat(8));
+        let enc = encode_diff_hashes(1, &hashes);
+        let (ver, dec) = decode_diff_hashes(&enc).unwrap();
+        assert_eq!(ver, 1);
+        assert_eq!(dec, hashes);
+        assert!(decode_diff_hashes(&enc[..enc.len() - 1]).is_err());
     }
 }

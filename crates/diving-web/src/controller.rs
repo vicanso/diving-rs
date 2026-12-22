@@ -6,10 +6,10 @@ use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{routing::get, Json, Router};
 use diving_core::{
-    inspect_file_preview, is_safe_blob_id, parse_image_info, preview_read_limit,
+    encode_data_uri, inspect_file_preview, is_safe_blob_id, parse_image_info, preview_read_limit,
     resolve_explicit_credentials, to_diff_markdown, to_markdown, to_summary_markdown,
     AnalyzeOptions, Error as CoreError, FilePreviewKind, FilePreviewResponse, ImagePreview,
-    InspectedPreview, Lang, PreviewOptions, REGISTRY_LOCAL_FILE,
+    InspectedPreview, Lang, PreviewOptions, PREVIEW_RICH_LIMIT, REGISTRY_LOCAL_FILE,
 };
 use futures::stream;
 use http::{header, HeaderMap, StatusCode, Uri};
@@ -282,24 +282,33 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             compression: None,
             formatted_content: None,
             image: None,
+            data_uri: None,
             media: None,
             archive: None,
             structured: None,
         },
-        InspectedPreview::Image { meta, truncated } => FilePreviewResponse {
-            size,
-            binary: true,
-            truncated,
-            content: binary_hex_content(head),
-            kind: FilePreviewKind::Image,
-            language: None,
-            compression: None,
-            formatted_content: None,
-            image: Some(meta),
-            media: None,
-            archive: None,
-            structured: None,
-        },
+        InspectedPreview::Image { meta, truncated } => {
+            let data_uri = (!truncated
+                && size <= PREVIEW_RICH_LIMIT
+                && (head.len() as u64) >= size
+                && !meta.mime.is_empty())
+            .then(|| encode_data_uri(&meta.mime, head));
+            FilePreviewResponse {
+                size,
+                binary: true,
+                truncated,
+                content: binary_hex_content(head),
+                kind: FilePreviewKind::Image,
+                language: None,
+                compression: None,
+                formatted_content: None,
+                image: Some(meta),
+                data_uri,
+                media: None,
+                archive: None,
+                structured: None,
+            }
+        }
         InspectedPreview::Svg {
             meta,
             source,
@@ -315,6 +324,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             compression: None,
             formatted_content: formatted_source,
             image: Some(meta),
+            data_uri: None,
             media: None,
             archive: None,
             structured: None,
@@ -329,6 +339,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             compression: None,
             formatted_content: None,
             image: None,
+            data_uri: None,
             media: Some(meta),
             archive: None,
             structured: None,
@@ -343,6 +354,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             compression: None,
             formatted_content: None,
             image: None,
+            data_uri: None,
             media: None,
             archive: Some(meta),
             structured: None,
@@ -357,6 +369,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             compression: None,
             formatted_content: None,
             image: None,
+            data_uri: None,
             media: None,
             archive: None,
             structured: Some(meta),
@@ -378,6 +391,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
             compression: compression.map(str::to_owned),
             formatted_content: formatted_text,
             image: None,
+            data_uri: None,
             media: None,
             archive: None,
             structured: None,
@@ -394,6 +408,7 @@ fn build_preview_for_path(file_path: &str, head: &[u8], size: u64) -> FilePrevie
                 compression: None,
                 formatted_content: None,
                 image: None,
+                data_uri: None,
                 media: None,
                 archive: None,
                 structured: None,
@@ -555,6 +570,10 @@ mod tests {
         png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
         let img = build_preview_for_path("static/assets/icon.png", &png, png.len() as u64);
         assert_eq!(img.kind, FilePreviewKind::Image);
+        assert!(img
+            .data_uri
+            .as_deref()
+            .is_some_and(|uri| uri.starts_with("data:image/png;base64,")));
         let meta = img.image.expect("image meta");
         assert_eq!(meta.format, "PNG");
         assert_eq!(meta.width, Some(64));

@@ -907,7 +907,7 @@ fn virtual_tree(
                             typo_mono_data(text(move || {
                                 rows.with(|r| {
                                     r.get(at.index())
-                                        .map(|row| row.mode.clone())
+                                        .map(|row| row.mode.as_str().to_owned())
                                         .unwrap_or_default()
                                 })
                             }))
@@ -1172,12 +1172,12 @@ mod tests {
                     name: "etc".to_owned(),
                     size: 120,
                     op: Op::Added,
-                    mode: "drwxr-xr-x".to_owned(),
+                    mode: "drwxr-xr-x".into(),
                     children: vec![FileTreeItem {
                         name: "app.conf".to_owned(),
                         size: 120,
                         op: Op::Added,
-                        mode: "-rw-r--r--".to_owned(),
+                        mode: "-rw-r--r--".into(),
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -1665,7 +1665,7 @@ mod tests {
                 name: format!("file-{i:02}.dat"),
                 size: i * 1024,
                 op: Op::Added,
-                mode: "-rw-r--r--".to_owned(),
+                mode: "-rw-r--r--".into(),
                 ..Default::default()
             })
             .collect();
@@ -1682,7 +1682,7 @@ mod tests {
                 name: "app".to_owned(),
                 size: 78_000,
                 op: Op::Added,
-                mode: "drwxr-xr-x".to_owned(),
+                mode: "drwxr-xr-x".into(),
                 children,
                 ..Default::default()
             }]],
@@ -1810,7 +1810,7 @@ mod tests {
                 name: format!("file-{i:02}.dat"),
                 size: i * 1024,
                 op: Op::Added,
-                mode: "-rw-r--r--".to_owned(),
+                mode: "-rw-r--r--".into(),
                 ..Default::default()
             })
             .collect();
@@ -1832,7 +1832,7 @@ mod tests {
                 name: "usr".to_owned(),
                 size: 114_200_000,
                 op: Op::Added,
-                mode: "drwxr-xr-x".to_owned(),
+                mode: "drwxr-xr-x".into(),
                 children,
                 ..Default::default()
             }]],

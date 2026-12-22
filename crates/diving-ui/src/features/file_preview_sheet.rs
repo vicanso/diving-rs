@@ -270,7 +270,7 @@ fn sheet_body(state: AppState) -> impl IntoElement {
             let mode_label = if target.mode.is_empty() {
                 "—".to_owned()
             } else {
-                target.mode.clone()
+                target.mode.as_str().to_owned()
             };
             let uid_label = format!("{}:{}", target.uid, target.gid);
             let extra_badges = preview_meta_badges(header_state.preview_content.get().as_ref());
@@ -970,7 +970,7 @@ mod tests {
             media_type: String::new(),
             path: "etc/app.conf".to_owned(),
             size: 16,
-            mode: "-rw-r--r--".to_owned(),
+            mode: "-rw-r--r--".into(),
             uid: 0,
             gid: 0,
         }));
@@ -1038,7 +1038,7 @@ mod tests {
             media_type: String::new(),
             path: "bin/demo.bin".to_owned(),
             size: 1024,
-            mode: "-rwxr-xr-x".to_owned(),
+            mode: "-rwxr-xr-x".into(),
             uid: 0,
             gid: 0,
         }));
@@ -1071,7 +1071,7 @@ mod tests {
                             media_type: String::new(),
                             path: "usr/bin/sh".to_owned(),
                             size: 0,
-                            mode: "lrwxrwxrwx".to_owned(),
+                            mode: "lrwxrwxrwx".into(),
                             uid: 0,
                             gid: 0,
                         }));
@@ -1230,7 +1230,7 @@ mod tests {
             media_type: String::new(),
             path: "static/assets/icon.png".to_owned(),
             size: png.len() as u64,
-            mode: "-rw-r--r--".to_owned(),
+            mode: "-rw-r--r--".into(),
             uid: 0,
             gid: 0,
         }));
@@ -1272,7 +1272,7 @@ mod tests {
                                 media_type: String::new(),
                                 path: "static/logo.svg".to_owned(),
                                 size: svg_bytes.len() as u64,
-                                mode: "-rw-r--r--".to_owned(),
+                                mode: "-rw-r--r--".into(),
                                 uid: 0,
                                 gid: 0,
                             }));
@@ -1299,7 +1299,7 @@ mod tests {
                                 media_type: String::new(),
                                 path: "static/version.json".to_owned(),
                                 size: json_bytes.len() as u64,
-                                mode: "-rw-r--r--".to_owned(),
+                                mode: "-rw-r--r--".into(),
                                 uid: 0,
                                 gid: 0,
                             }));
@@ -1326,7 +1326,7 @@ mod tests {
                                 media_type: String::new(),
                                 path: "static/account.module.js".to_owned(),
                                 size: js_bytes.len() as u64,
-                                mode: "-rw-r--r--".to_owned(),
+                                mode: "-rw-r--r--".into(),
                                 uid: 0,
                                 gid: 0,
                             }));
@@ -1358,7 +1358,7 @@ mod tests {
                                 media_type: String::new(),
                                 path: "usr/bin/server".to_owned(),
                                 size: 4096,
-                                mode: "-rwxr-xr-x".to_owned(),
+                                mode: "-rwxr-xr-x".into(),
                                 uid: 0,
                                 gid: 0,
                             }));
@@ -1387,7 +1387,7 @@ mod tests {
                                 media_type: String::new(),
                                 path: "static/app.js.gz".to_owned(),
                                 size: gz.len() as u64,
-                                mode: "-rw-r--r--".to_owned(),
+                                mode: "-rw-r--r--".into(),
                                 uid: 0,
                                 gid: 0,
                             }));
@@ -1426,7 +1426,7 @@ mod tests {
                                 media_type: String::new(),
                                 path: "tmp/pkg.tar.gz".to_owned(),
                                 size: tar_gz.len() as u64,
-                                mode: "-rw-r--r--".to_owned(),
+                                mode: "-rw-r--r--".into(),
                                 uid: 0,
                                 gid: 0,
                             }));
@@ -1730,7 +1730,7 @@ mod tests {
             media_type: String::new(),
             path: "app/README.md".to_owned(),
             size: md_bytes.len() as u64,
-            mode: "-rw-r--r--".to_owned(),
+            mode: "-rw-r--r--".into(),
             uid: 0,
             gid: 0,
         }));

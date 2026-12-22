@@ -8,8 +8,8 @@ use nsh_core::prelude::*;
 
 use crate::domain::{
     AppRoute, AppState, FileTreeRow, FsNode, InspectorTab, SharedRef, TreemapHoverInfo,
-    TreemapTile, TreemapViewMode, classify_file_kind, dominant_layer, find_fs_node, format_bytes,
-    layout_treemap_tiles, slot_for_layer, top_three_layers,
+    TreemapTile, TreemapViewMode, classify_file_kind, dominant_layer, find_fs_node_with_prefix,
+    format_bytes, join_child_path, layout_treemap_tiles_at, slot_for_layer, top_three_layers,
 };
 use crate::features::sidebar::APP_SIDEBAR_WIDTH;
 use crate::i18n::{t, tf};
@@ -264,7 +264,7 @@ fn treemap_body(
         .child(dynamic(move || {
             let lang = state.lang;
             let segments = state.treemap_path.get();
-            let current = find_fs_node(&root.0, &segments);
+            let (current, prefix) = find_fs_node_with_prefix(&root.0, &segments);
             if current.children.is_empty() || current.size == 0 {
                 return view()
                     .flex_1()
@@ -282,11 +282,19 @@ fn treemap_body(
             match state.treemap_mode.get() {
                 TreemapViewMode::Map => {
                     let (w, h) = canvas_size.get();
-                    treemap_canvas_view(state.clone(), res.clone(), current, &top_layer_ids, w, h)
-                        .into_element()
+                    treemap_canvas_view(
+                        state.clone(),
+                        res.clone(),
+                        current,
+                        &prefix,
+                        &top_layer_ids,
+                        w,
+                        h,
+                    )
+                    .into_element()
                 }
                 TreemapViewMode::Table => {
-                    treemap_table_view(state.clone(), res.clone(), current, &top_layer_ids)
+                    treemap_table_view(state.clone(), res.clone(), current, &prefix, &top_layer_ids)
                         .into_element()
                 }
             }
@@ -297,6 +305,7 @@ fn treemap_canvas_view(
     state: AppState,
     res: Arc<DockerAnalyzeResult>,
     node: &FsNode,
+    prefix: &str,
     top_layer_ids: &[usize],
     w: f32,
     h: f32,
@@ -304,7 +313,7 @@ fn treemap_canvas_view(
     // Reserve the 1px outer frame border on all four edges so right/bottom tiles never overwrite it.
     let inner_w = (w - 2.0).max(1.0);
     let inner_h = (h - 2.0).max(1.0);
-    let tiles = layout_treemap_tiles(node, inner_w, inner_h, top_layer_ids);
+    let tiles = layout_treemap_tiles_at(node, prefix, inner_w, inner_h, top_layer_ids);
     let parent_size = node.size.max(1);
     let leave_state = state.clone();
 
@@ -493,20 +502,24 @@ struct TreemapTableRow {
     color_slot: usize,
 }
 
-fn treemap_table_rows(node: &FsNode, top_layer_ids: &[usize]) -> Arc<Vec<TreemapTableRow>> {
+fn treemap_table_rows(
+    node: &FsNode,
+    prefix: &str,
+    top_layer_ids: &[usize],
+) -> Arc<Vec<TreemapTableRow>> {
     let total_size = node.size.max(1);
-    let mut children: Vec<&FsNode> = node.children.values().filter(|c| c.size > 0).collect();
-    children.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
-    let rows = children
-        .into_iter()
+    let rows = node
+        .children
+        .iter()
+        .filter(|c| c.size > 0)
         .map(|entry| {
             let dom = dominant_layer(entry);
-            let layer = dom.map(|(l, _)| l).or(entry.layer);
+            let layer = dom.map(|(l, _)| l).or_else(|| entry.layer_index());
             let share = (entry.size as f64 / total_size as f64) as f32;
             let color_slot = slot_for_layer(layer, top_layer_ids);
             TreemapTableRow {
-                name: entry.name.clone(),
-                path: entry.path.clone(),
+                name: entry.name.to_string(),
+                path: join_child_path(prefix, &entry.name),
                 size: entry.size,
                 is_dir: entry.is_dir(),
                 layer,
@@ -522,9 +535,10 @@ fn treemap_table_view(
     state: AppState,
     res: Arc<DockerAnalyzeResult>,
     node: &FsNode,
+    prefix: &str,
     top_layer_ids: &[usize],
 ) -> impl IntoElement {
-    let items = treemap_table_rows(node, top_layer_ids);
+    let items = treemap_table_rows(node, prefix, top_layer_ids);
     treemap_table_list(state, res, signal(items))
 }
 
@@ -1002,7 +1016,7 @@ fn open_treemap_file(
         key: path.to_owned(),
         name: item.name.clone(),
         link: item.link.clone(),
-        mode: item.mode.clone(),
+        mode: item.mode,
         uid: item.uid,
         gid: item.gid,
         size: item.size,
@@ -1051,7 +1065,7 @@ mod tests {
                 name: format!("item-{i:02}.dat"),
                 size: ((count - i) as u64) * 1024,
                 op: Op::Added,
-                mode: "-rw-r--r--".to_owned(),
+                mode: "-rw-r--r--".into(),
                 ..Default::default()
             });
         }
@@ -1225,44 +1239,13 @@ mod tests {
 
     #[test]
     fn treemap_table_preserves_layer_slot_colors_and_navigates_with_arrow_keys() {
-        use std::collections::BTreeMap;
-
         let top_layers = vec![2_usize, 0, 5];
-        let inner = FsNode {
-            name: "bin".to_owned(),
-            path: "app/bin".to_owned(),
-            size: 600,
-            layer: Some(2),
-            children: BTreeMap::new(),
-        };
-        let mut dir_children = BTreeMap::new();
-        dir_children.insert("bin".to_owned(), inner);
-        let dir_child = FsNode {
-            name: "app".to_owned(),
-            path: "app".to_owned(),
-            size: 600,
-            layer: Some(2),
-            children: dir_children,
-        };
-        let other_file = FsNode {
-            name: "extra.dat".to_owned(),
-            path: "extra.dat".to_owned(),
-            size: 400,
-            layer: Some(9),
-            children: BTreeMap::new(),
-        };
-        let mut root_children = BTreeMap::new();
-        root_children.insert("app".to_owned(), dir_child);
-        root_children.insert("extra.dat".to_owned(), other_file);
-        let root = FsNode {
-            name: String::new(),
-            path: String::new(),
-            size: 1000,
-            layer: None,
-            children: root_children,
-        };
+        let inner = FsNode::file("bin", 600, 2);
+        let dir_child = FsNode::dir("app", vec![inner]);
+        let other_file = FsNode::file("extra.dat", 400, 9);
+        let root = FsNode::dir("/", vec![dir_child, other_file]);
 
-        let table_rows = treemap_table_rows(&root, &top_layers);
+        let table_rows = treemap_table_rows(&root, "", &top_layers);
         assert_eq!(table_rows[0].color_slot, 1);
         assert_eq!(table_rows[1].color_slot, 0);
 

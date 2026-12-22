@@ -368,7 +368,7 @@ impl WebBackend {
                     let resp = this
                         .send_get(format!("{base}file-preview?{file_query}"))
                         .await?;
-                    let preview = serde_json::from_slice::<FilePreviewResponse>(&resp.body)
+                    let mut preview = serde_json::from_slice::<FilePreviewResponse>(&resp.body)
                         .map_err(|err| ServiceError::Message(err.to_string()))?;
                     let image_data_uri = if preview.kind == FilePreviewKind::Image
                         && !preview.truncated
@@ -376,12 +376,16 @@ impl WebBackend {
                         && let Some(meta) = preview.image.as_ref()
                         && !meta.mime.is_empty()
                     {
-                        match this.send_get(format!("{base}file?{file_query}")).await {
-                            Ok(file_resp) => {
-                                let encoded = STANDARD.encode(&file_resp.body);
-                                Some(format!("data:{};base64,{encoded}", meta.mime))
+                        if let Some(inline_uri) = preview.data_uri.take() {
+                            Some(inline_uri)
+                        } else {
+                            match this.send_get(format!("{base}file?{file_query}")).await {
+                                Ok(file_resp) => {
+                                    let encoded = STANDARD.encode(&file_resp.body);
+                                    Some(format!("data:{};base64,{encoded}", meta.mime))
+                                }
+                                Err(_) => None,
                             }
-                            Err(_) => None,
                         }
                     } else {
                         None
@@ -944,6 +948,58 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "Authorization" && v == "Bearer img-tok")
         }));
+    }
+
+    #[test]
+    fn preview_uses_inline_data_uri_without_second_file_fetch() {
+        let inline_uri = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode([0x89, 0x50, 0x4e, 0x47])
+        );
+        let preview_resp = FilePreviewResponse {
+            size: 100,
+            binary: true,
+            truncated: false,
+            content: "00000000  89 50 4e 47".to_owned(),
+            kind: FilePreviewKind::Image,
+            image: Some(ImagePreviewMeta {
+                format: "PNG".to_owned(),
+                mime: "image/png".to_owned(),
+                width: Some(1),
+                height: Some(1),
+                detail: None,
+            }),
+            data_uri: Some(inline_uri.clone()),
+            ..Default::default()
+        };
+
+        let (mut app, network) = run_harness(
+            "https://diving.example.com/",
+            vec![(
+                "GET https://diving.example.com/api/file-preview?digest=sha256%3Aabc&mediaType=&file=assets%2Flogo.png"
+                    .to_owned(),
+                stub_json(200, &serde_json::to_vec(&preview_resp).unwrap()),
+            )],
+            Clock::system(),
+            Box::new(|service, owner, status| {
+                service.load_file_preview(
+                    owner,
+                    "redis:alpine".to_owned(),
+                    "sha256:abc".to_owned(),
+                    String::new(),
+                    "/assets/logo.png".to_owned(),
+                    move |res| {
+                        if let Ok(FilePreviewContent::Image { data_uri, .. }) = res {
+                            status.set(format!("uri:{}", data_uri.unwrap_or_default()));
+                        }
+                    },
+                );
+            }),
+        );
+
+        app.wait_for_within(&format!("text:uri:{inline_uri}"), Duration::from_secs(2))
+            .expect("inline data_uri rendered directly");
+        assert_eq!(network.requests().len(), 1);
     }
 
     #[test]

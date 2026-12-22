@@ -17,7 +17,7 @@ pub use diff::{
     ParitySummary, RuntimeDiff, ScalarChange, DIFF_CONTENT_HASH_MAX_BYTES, DIFF_MAX_DIRS,
     DIFF_MAX_FILES,
 };
-pub use heuristics::is_image_in_use_error;
+pub use heuristics::{contains_ignore_case, is_image_in_use_error};
 pub use i18n::{fill, tr, Lang};
 pub use image_ref::{
     host_arch, is_local_registry, match_host_specificity, normalize_arch,
@@ -32,7 +32,7 @@ pub use oci::{
     AnalyzeReportWithoutTrees, BigModifiedFileInfo, DockerAnalyzeResult, DockerAnalyzeSummary,
     DuplicateGroup, DuplicatePath, FileTreeItem, FinalFile, ImageFileInfo, ImageFileSummary,
     ImageFileWastedSummary, ImageLayer, ImagePreview, LocalContainerImage, LocalRuntime, Op,
-    RuntimeCompat, SensitiveFileInfo, UnstrippedBinary, WasteChange,
+    RuntimeCompat, SensitiveFileInfo, UnixMode, UnstrippedBinary, WasteChange,
 };
 pub use preview::{
     detect_code_language, format_archive_text, format_media_text, format_structured_text,

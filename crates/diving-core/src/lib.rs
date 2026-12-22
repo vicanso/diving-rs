@@ -18,9 +18,9 @@ pub use tracing as __tracing;
 
 pub use analyzer::{AnalyzeOptions, Analyzer, AnalyzerBuilder, PreviewOptions};
 pub use diving_model::{
-    build_recommendations, detect_code_language, diff_images, diff_images_with_options, fill,
-    final_filesystem, format_archive_text, format_media_text, format_structured_text,
-    gate_violations, host_arch, is_image_in_use_error, is_local_registry,
+    build_recommendations, contains_ignore_case, detect_code_language, diff_images,
+    diff_images_with_options, fill, final_filesystem, format_archive_text, format_media_text,
+    format_structured_text, gate_violations, host_arch, is_image_in_use_error, is_local_registry,
     normalize_registry_host_pattern, parse_image_info, preview_read_limit, registry_host,
     registry_host_matches, to_diff_markdown, to_markdown, to_summary_markdown, tr, AnalyzeReport,
     ArchiveEntryPreview, ArchivePreviewMeta, BaseLayerMode, BaseLayerSkipReason,
@@ -31,8 +31,8 @@ pub use diving_model::{
     ImagePreviewMeta, InspectedPreview, KeyValueDiff, Lang, LocalContainerImage, LocalRuntime,
     MediaPreviewMeta, Op, ParityStatus, ParitySummary, PreviewField, ProgressCallback,
     ProgressEvent, Recommendation, RegistryRule, RuntimeCompat, RuntimeDiff, ScalarChange,
-    SensitiveFileInfo, StructuredPreviewMeta, StructuredSection, UnstrippedBinary, WasteChange,
-    CATEGORY_NECESSITY, CATEGORY_SECURITY, CATEGORY_SIZE, DIFF_CONTENT_HASH_MAX_BYTES,
+    SensitiveFileInfo, StructuredPreviewMeta, StructuredSection, UnixMode, UnstrippedBinary,
+    WasteChange, CATEGORY_NECESSITY, CATEGORY_SECURITY, CATEGORY_SIZE, DIFF_CONTENT_HASH_MAX_BYTES,
     DIFF_MAX_DIRS, DIFF_MAX_FILES, PREVIEW_ARCHIVE_MAX_ENTRIES, PREVIEW_RICH_LIMIT,
     PREVIEW_TEXT_LIMIT, REGISTRY_DOCKER_HUB, REGISTRY_LOCAL_CONTAINER, REGISTRY_LOCAL_DOCKER,
     REGISTRY_LOCAL_FILE, REGISTRY_LOCAL_PODMAN, SEVERITY_HIGH, SEVERITY_INFO, SEVERITY_LOW,

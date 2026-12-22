@@ -10,21 +10,23 @@ use crate::image::{
 };
 use crate::sensitive::SensitivePatterns;
 use crate::store::{
-    is_safe_blob_id, read_layer_cache, sha256_hex, sha256_hex_of_reader, touch_blob_times,
-    CacheConfig, CacheStore, CleanupStats, RecentCache,
+    is_safe_blob_id, read_diff_hash_cache, read_layer_cache, sha256_hex, sha256_hex_of_reader,
+    touch_blob_times, write_diff_hash_cache, CacheConfig, CacheStore, CleanupStats, RecentCache,
 };
 use crate::trace::{clone_value_from_task_local, TRACE_ID};
 use diving_model::{
-    build_recommendations, diff_images_with_batch_opener, DiffOptions, ImageDiff, ImageLayer, Lang,
-    ProgressCallback,
+    build_recommendations, diff_images_with_batch_opener, DiffOptions, FileTreeItem, ImageDiff,
+    ImageLayer, Lang, ProgressCallback,
 };
 use futures::future::{try_join, FutureExt, Shared};
 use hex::encode as hex_encode;
+use lru::LruCache;
 use num_cpus::get as num_cpus_get;
 use reqwest::redirect::Policy as RedirectPolicy;
 use reqwest::{Certificate, Client};
 use rustc_hash::FxHashMap;
-use rustls::crypto::CryptoProvider;
+#[allow(deprecated)]
+use rustls::crypto::{ring::default_provider, CryptoProvider};
 use serde_json::from_slice;
 use snafu::ResultExt;
 use std::collections::{HashMap, HashSet};
@@ -35,13 +37,15 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::result::Result as StdResult;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex as TokioMutex, Semaphore};
 
 const DEFAULT_MEMORY_CACHE_CAPACITY: usize = 4;
+const DEFAULT_MEMORY_CACHE_MAX_NODES: usize = 500_000;
+const DIFF_HASH_MEM_CACHE_CAP: usize = 32;
 
 enum LocalLayerReader {
     Blob(File),
@@ -201,6 +205,7 @@ pub struct AnalyzerBuilder {
     max_concurrent_analyses: Option<usize>,
     memory_cache_ttl: Duration,
     memory_cache_capacity: usize,
+    background_cache_writes: bool,
 }
 
 impl Default for AnalyzerBuilder {
@@ -223,6 +228,7 @@ impl Default for AnalyzerBuilder {
             max_concurrent_analyses: None,
             memory_cache_ttl: Duration::ZERO,
             memory_cache_capacity: DEFAULT_MEMORY_CACHE_CAPACITY,
+            background_cache_writes: false,
         }
     }
 }
@@ -329,6 +335,12 @@ impl AnalyzerBuilder {
         self
     }
 
+    /// Persist disk analysis cache entries asynchronously after returning the result.
+    pub fn background_cache_writes(mut self, enabled: bool) -> Self {
+        self.background_cache_writes = enabled;
+        self
+    }
+
     /// Configure per-domain private registry auth, header, HTTP, and TLS rules.
     pub fn registries<I>(mut self, rules: I) -> Self
     where
@@ -367,7 +379,11 @@ impl AnalyzerBuilder {
         let rule_clients = Arc::new(rule_clients);
         let recent_analyses = (!self.memory_cache_ttl.is_zero()).then(|| {
             let cap = NonZeroUsize::new(self.memory_cache_capacity.max(1)).unwrap();
-            StdMutex::new(RecentCache::new(cap, self.memory_cache_ttl))
+            StdMutex::new(RecentCache::with_max_weight(
+                cap,
+                DEFAULT_MEMORY_CACHE_MAX_NODES,
+                self.memory_cache_ttl,
+            ))
         });
 
         let has_in_allowlist = |id: &str| self.registry_allowlist.iter().any(|h| h == id);
@@ -385,6 +401,7 @@ impl AnalyzerBuilder {
             .unwrap_or_else(|| has_in_allowlist(REGISTRY_LOCAL_CONTAINER));
 
         let analysis_slots = self.max_concurrent_analyses.map(Semaphore::new);
+        let diff_hash_cap = NonZeroUsize::new(DIFF_HASH_MEM_CACHE_CAP).unwrap();
 
         Ok(Analyzer {
             inner: Arc::new(AnalyzerInner {
@@ -410,6 +427,9 @@ impl AnalyzerBuilder {
                 in_flight: TokioMutex::new(HashMap::new()),
                 recent_analyses,
                 memory_cache_ttl: self.memory_cache_ttl,
+                background_cache_writes: self.background_cache_writes,
+                diff_hash_cache: StdMutex::new(LruCache::new(diff_hash_cap)),
+                purge_scheduled: AtomicBool::new(false),
             }),
         })
     }
@@ -438,6 +458,9 @@ struct AnalyzerInner {
     in_flight: TokioMutex<HashMap<String, AnalysisFuture>>,
     recent_analyses: Option<StdMutex<RecentAnalysisCache>>,
     memory_cache_ttl: Duration,
+    background_cache_writes: bool,
+    diff_hash_cache: StdMutex<LruCache<String, Arc<FxHashMap<String, String>>>>,
+    purge_scheduled: AtomicBool,
 }
 
 impl AnalyzerInner {
@@ -462,6 +485,7 @@ impl AnalyzerInner {
                 && self.registry_allowlist.is_empty(),
             registries: self.registries.clone(),
             rule_clients: self.rule_clients.clone(),
+            background_cache_writes: self.background_cache_writes,
         }
     }
 
@@ -486,6 +510,7 @@ pub struct Analyzer {
 #[allow(clippy::too_many_arguments)]
 fn hash_diff_layer_job(
     store: &CacheStore,
+    diff_hash_cache: &StdMutex<LruCache<String, Arc<FxHashMap<String, String>>>>,
     is_target: bool,
     layer: &ImageLayer,
     paths: &HashSet<String>,
@@ -497,16 +522,15 @@ fn hash_diff_layer_job(
     if is_safe_blob_id(&layer.digest) {
         let mut resolved = HashMap::new();
         let mut remaining: HashSet<String> = HashSet::new();
-        if let Some(cached) = read_layer_cache(store, &layer.digest) {
-            let mut map: FxHashMap<&str, &[u8; 32]> =
-                FxHashMap::with_capacity_and_hasher(cached.file_hashes.len(), Default::default());
-            for (p, h) in &cached.file_hashes {
-                map.insert(p.as_str(), h);
-            }
+        let mem_hit = diff_hash_cache
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.get(&layer.digest).cloned());
+        if let Some(mem_map) = &mem_hit {
             for target in paths {
                 let norm = target.trim_start_matches("./").trim_start_matches('/');
-                if let Some(bytes) = map.get(target.as_str()).or_else(|| map.get(norm)) {
-                    resolved.insert(target.clone(), hex_encode(*bytes));
+                if let Some(hex) = mem_map.get(target.as_str()).or_else(|| mem_map.get(norm)) {
+                    resolved.insert(target.clone(), hex.clone());
                 } else {
                     remaining.insert(target.clone());
                 }
@@ -515,21 +539,94 @@ fn hash_diff_layer_job(
                 return Some(resolved);
             }
         }
-        let target_set = if resolved.is_empty() {
-            paths
+
+        let mut base_map = FxHashMap::default();
+        let mut dirty = false;
+        let query_set = if mem_hit.is_some() { &remaining } else { paths };
+        let mut next_remaining: HashSet<String> = HashSet::new();
+
+        if let Some(disk_map) = read_diff_hash_cache(store, &layer.digest) {
+            base_map = disk_map;
+            for target in query_set {
+                let norm = target.trim_start_matches("./").trim_start_matches('/');
+                if let Some(hex) = base_map.get(target.as_str()).or_else(|| base_map.get(norm)) {
+                    resolved.insert(target.clone(), hex.clone());
+                } else {
+                    next_remaining.insert(target.clone());
+                }
+            }
         } else {
-            &remaining
-        };
-        let blob = store.blob_path(&layer.digest);
-        if let Ok(file) = File::open(&blob) {
-            touch_blob_times(&blob);
-            let hashed = hash_files_from_layer(
-                BufReader::with_capacity(IO_BUF_SIZE, file),
-                &layer.media_type,
-                target_set,
-            )
-            .ok()?;
-            resolved.extend(hashed);
+            next_remaining = query_set.clone();
+        }
+        if let Some(mem_map) = mem_hit {
+            for (k, v) in mem_map.iter() {
+                if base_map.insert(k.clone(), v.clone()).is_none() {
+                    dirty = true;
+                }
+            }
+        }
+        remaining = next_remaining;
+
+        if !remaining.is_empty() {
+            if let Some(cached) = read_layer_cache(store, &layer.digest) {
+                let mut map: FxHashMap<&str, &[u8; 32]> = FxHashMap::with_capacity_and_hasher(
+                    cached.file_hashes.len(),
+                    Default::default(),
+                );
+                for (p, h) in &cached.file_hashes {
+                    map.insert(p.as_str(), h);
+                }
+                let mut unresolved = HashSet::new();
+                for target in &remaining {
+                    let norm = target.trim_start_matches("./").trim_start_matches('/');
+                    if let Some(bytes) = map.get(target.as_str()).or_else(|| map.get(norm)) {
+                        let hex = hex_encode(*bytes);
+                        resolved.insert(target.clone(), hex.clone());
+                        base_map.insert(target.clone(), hex.clone());
+                        if target != norm {
+                            base_map.insert(norm.to_string(), hex);
+                        }
+                        dirty = true;
+                    } else {
+                        unresolved.insert(target.clone());
+                    }
+                }
+                remaining = unresolved;
+            }
+        }
+
+        if !remaining.is_empty() {
+            let blob = store.blob_path(&layer.digest);
+            if let Ok(file) = File::open(&blob) {
+                touch_blob_times(&blob);
+                if let Ok(hashed) = hash_files_from_layer(
+                    BufReader::with_capacity(IO_BUF_SIZE, file),
+                    &layer.media_type,
+                    &remaining,
+                ) {
+                    for (k, v) in hashed {
+                        let norm = k.trim_start_matches("./").trim_start_matches('/');
+                        if k != norm {
+                            base_map.insert(norm.to_string(), v.clone());
+                        }
+                        base_map.insert(k.clone(), v.clone());
+                        resolved.insert(k, v);
+                        dirty = true;
+                    }
+                }
+                remaining.clear();
+            }
+        }
+
+        if !base_map.is_empty() {
+            if dirty {
+                write_diff_hash_cache(store, &layer.digest, &base_map);
+            }
+            if let Ok(mut cache) = diff_hash_cache.lock() {
+                cache.put(layer.digest.clone(), Arc::new(base_map));
+            }
+        }
+        if remaining.is_empty() {
             return Some(resolved);
         }
     }
@@ -734,39 +831,33 @@ impl Analyzer {
                 let tid = TRACE_ID
                     .try_with(clone_value_from_task_local)
                     .unwrap_or_default();
-                let handle = tokio::spawn(TRACE_ID.scope(tid.clone(), async move {
-                    let work_inner = inner.clone();
-                    let work_key = key_for_cleanup.clone();
-                    let work_handle = tokio::spawn(TRACE_ID.scope(tid, async move {
-                        let ctx = work_inner.pipeline_context();
-                        let pipeline_opts = PipelineOptions {
-                            lang,
-                            verify_dup,
-                            credentials,
-                            on_progress: None,
-                        };
-                        let res = work_inner
-                            .run_in_slot(async move {
-                                if fallback {
-                                    analyze_or_last_known(&ctx, info, pipeline_opts).await
-                                } else {
-                                    analyze_once(&ctx, info, pipeline_opts).await
-                                }
-                            })
-                            .await
-                            .map(|r| (r, lang))
-                            .map_err(|e| Arc::new(e.clone_for_waiter()));
-                        if let (Ok((analysis, _)), false) = (&res, is_local) {
-                            remember_analysis(&work_inner, work_key, analysis.clone(), lang);
-                        }
-                        res
-                    }));
-                    let res = match work_handle.await {
-                        Ok(res) => res,
-                        Err(join_err) => Err(Arc::new(Error::Other {
-                            message: format!("analysis task failed: {join_err}"),
-                        })),
+                let handle = tokio::spawn(TRACE_ID.scope(tid, async move {
+                    let mut guard = InFlightGuard {
+                        inner: inner.clone(),
+                        key: Some(key_for_cleanup.clone()),
                     };
+                    let ctx = inner.pipeline_context();
+                    let pipeline_opts = PipelineOptions {
+                        lang,
+                        verify_dup,
+                        credentials,
+                        on_progress: None,
+                    };
+                    let res = inner
+                        .run_in_slot(async move {
+                            if fallback {
+                                analyze_or_last_known(&ctx, info, pipeline_opts).await
+                            } else {
+                                analyze_once(&ctx, info, pipeline_opts).await
+                            }
+                        })
+                        .await
+                        .map(|r| (r, lang))
+                        .map_err(|e| Arc::new(e.clone_for_waiter()));
+                    if let (Ok((analysis, _)), false) = (&res, is_local) {
+                        remember_analysis(&inner, key_for_cleanup.clone(), analysis.clone(), lang);
+                    }
+                    guard.key = None;
                     inner.in_flight.lock().await.remove(&key_for_cleanup);
                     res
                 }));
@@ -855,6 +946,7 @@ impl Analyzer {
             && self.check_allowed(&target_info).is_ok())
         .then_some(target_info.name);
         let store = self.inner.store.clone();
+        let inner_for_diff = self.inner.clone();
 
         tokio::task::spawn_blocking(move || {
             let base_index_cell: StdMutex<Option<Option<TarIndex>>> = StdMutex::new(None);
@@ -879,6 +971,7 @@ impl Analyzer {
                                 };
                                 let res = hash_diff_layer_job(
                                     &store,
+                                    &inner_for_diff.diff_hash_cache,
                                     is_target,
                                     layer,
                                     paths,
@@ -1064,8 +1157,41 @@ impl Analyzer {
 
     /// Run TTL expiration and layer size-limit eviction on this analyzer's disk caches.
     pub async fn cleanup_caches(&self) -> Result<CleanupStats> {
+        if let Some(recent) = &self.inner.recent_analyses {
+            if let Ok(mut cache) = recent.lock() {
+                cache.purge_expired(Instant::now());
+            }
+        }
         self.inner.store.cleanup().await
     }
+}
+
+struct InFlightGuard {
+    inner: Arc<AnalyzerInner>,
+    key: Option<String>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let inner = self.inner.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    inner.in_flight.lock().await.remove(&key);
+                });
+            }
+        }
+    }
+}
+
+fn count_tree_nodes(trees: &[Vec<FileTreeItem>]) -> usize {
+    fn count_items(items: &[FileTreeItem]) -> usize {
+        items
+            .iter()
+            .map(|item| 1 + count_items(&item.children))
+            .sum()
+    }
+    trees.iter().map(|root| count_items(root)).sum()
 }
 
 fn remember_analysis(
@@ -1077,21 +1203,42 @@ fn remember_analysis(
     let Some(recent) = &inner.recent_analyses else {
         return;
     };
-    if let Ok(mut cache) = recent.lock() {
-        cache.put(key, (result, lang), Instant::now());
-    }
-    let ttl = inner.memory_cache_ttl;
-    let weak = Arc::downgrade(inner);
-    tokio::spawn(async move {
-        tokio::time::sleep(ttl).await;
-        if let Some(inner) = weak.upgrade() {
-            if let Some(recent) = &inner.recent_analyses {
-                if let Ok(mut cache) = recent.lock() {
-                    cache.purge_expired(Instant::now());
+    let weight = count_tree_nodes(&result.file_tree_list).max(1);
+    let should_spawn = {
+        let Ok(mut cache) = recent.lock() else {
+            return;
+        };
+        cache.put_weighted(key, (result, lang), weight, Instant::now());
+        inner
+            .purge_scheduled
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    };
+    if should_spawn {
+        let ttl = inner.memory_cache_ttl;
+        let weak = Arc::downgrade(inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(ttl).await;
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let Some(recent) = &inner.recent_analyses else {
+                    inner.purge_scheduled.store(false, Ordering::Release);
+                    break;
+                };
+                let Ok(mut cache) = recent.lock() else {
+                    inner.purge_scheduled.store(false, Ordering::Release);
+                    break;
+                };
+                cache.purge_expired(Instant::now());
+                if cache.is_empty() {
+                    inner.purge_scheduled.store(false, Ordering::Release);
+                    break;
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 fn in_lang(
@@ -1107,9 +1254,12 @@ fn in_lang(
     Arc::new(owned)
 }
 
+// rustls 0.23.48+ deprecates `ring::default_provider` (no PQ KX); keep `ring`
+// (already linked for SHA-256/HMAC) to avoid `aws-lc-sys` C/CMake/NASM in musl/cross builds.
+#[allow(deprecated)]
 fn ensure_rustls_provider() {
     if CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = default_provider().install_default();
     }
 }
 

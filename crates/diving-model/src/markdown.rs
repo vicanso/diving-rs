@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 
 use crate::heuristics::clean_dockerfile_history_line;
 use crate::i18n::{self, Lang};
-use crate::oci::{final_filesystem, DockerAnalyzeResult, FileTreeItem, Op, WasteChange};
+use crate::oci::{top_final_files, DockerAnalyzeResult, FileTreeItem, Op, UnixMode, WasteChange};
 
 #[doc(hidden)]
 pub fn icon(severity: &str) -> &'static str {
@@ -108,12 +108,7 @@ pub fn to_summary_markdown(
         summary.wasted_percent * 100.0,
     ));
 
-    let mut files: Vec<(String, u64, usize)> = final_filesystem(&result.file_tree_list)
-        .into_iter()
-        .map(|(path, file)| (path, file.size, file.layer))
-        .filter(|(_, size, _)| *size > 0)
-        .collect();
-    files.sort_by_key(|(_, size, _)| Reverse(*size));
+    let files = top_final_files(&result.file_tree_list, SUMMARY_TOP_FILES);
     if !files.is_empty() {
         md.push_str(&format!(
             "**{}**\n\n| {} | {} | {} |\n|---:|---:|---|\n",
@@ -167,9 +162,9 @@ fn cmd_to_dockerfile_line(cmd: &str) -> Option<String> {
 struct FileEntry {
     path: String,
     size: u64,
-    mode: String,
-    uid: u64,
-    gid: u64,
+    mode: UnixMode,
+    uid: u32,
+    gid: u32,
 }
 
 struct LayerFiles {
@@ -189,7 +184,7 @@ fn flatten_tree(items: &[FileTreeItem], prefix: &str, out: &mut LayerFiles) {
             let entry = FileEntry {
                 path,
                 size: item.size,
-                mode: item.mode.clone(),
+                mode: item.mode,
                 uid: item.uid,
                 gid: item.gid,
             };
@@ -700,7 +695,7 @@ mod tests {
             .map(|i| FileTreeItem {
                 name: format!("{prefix}{i:03}"),
                 size: i,
-                mode: "-rw-r--r--".to_string(),
+                mode: "-rw-r--r--".into(),
                 op: op.clone(),
                 ..Default::default()
             })

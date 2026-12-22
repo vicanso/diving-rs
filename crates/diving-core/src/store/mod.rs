@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use tracing::warn;
 
 pub use analysis_cache::{
-    clear_analysis_files, read_analysis, read_last_known, remember_digest, write_analysis,
+    clear_analysis_files, read_analysis, read_last_known, remember_digest, write_analysis_with_ref,
 };
 pub use blob::{
     clear_blob_files, enforce_layer_cache_limit, is_safe_blob_id, save_blob_to_file, sha256_hex,
@@ -21,7 +21,8 @@ pub use blob::{
 pub(crate) use blob::{sha256_hex_of_reader, touch_blob_times};
 pub(crate) use codec::{CachedLayerData, CachedProbeData, LayerUnstrippedEntry};
 pub(crate) use layer_cache::{
-    read_layer_cache, read_probe_cache, write_layer_cache, write_probe_cache, LAYER_CACHE_SCHEMA,
+    read_diff_hash_cache, read_layer_cache, read_probe_cache, write_diff_hash_cache,
+    write_layer_cache_ref, write_probe_cache,
 };
 pub use recent_cache::RecentCache;
 
@@ -145,6 +146,10 @@ impl CacheStore {
 
     pub(crate) fn analysis_dir(&self) -> &PathBuf {
         &self.analysis_dir
+    }
+
+    pub(crate) fn is_ephemeral(&self) -> bool {
+        self._temp_dir.is_some()
     }
 
     pub(crate) fn layer_ttl(&self) -> Duration {

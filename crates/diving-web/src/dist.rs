@@ -20,6 +20,7 @@ struct ResolvedStaticFile {
     cache_control: &'static str,
     content_encoding: Option<&'static str>,
     vary_accept_encoding: bool,
+    not_modified: bool,
 }
 
 /// Embedded static asset response honoring pre-compressed `.br` siblings and `Accept-Encoding`.
@@ -97,11 +98,45 @@ fn decompress_brotli(bytes: &[u8]) -> Result<Vec<u8>, IoError> {
     Ok(out)
 }
 
+fn normalize_etag(tag: &str) -> &str {
+    let trimmed = tag.trim();
+    trimmed
+        .strip_prefix("W/")
+        .or_else(|| trimmed.strip_prefix("w/"))
+        .unwrap_or(trimmed)
+        .trim()
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let target = normalize_etag(etag);
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(|cand| cand == "*" || normalize_etag(cand) == target)
+}
+
 impl IntoResponse for StaticFile {
     fn into_response(self) -> Response {
         let Some(resolved) = self.0 else {
             return StatusCode::NOT_FOUND.into_response();
         };
+
+        if resolved.not_modified {
+            let mut builder = Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(header::ETAG, resolved.etag.as_str())
+                .header(header::CACHE_CONTROL, resolved.cache_control);
+            if resolved.vary_accept_encoding {
+                builder = builder.header(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            }
+            return builder
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
 
         let mut builder = Response::builder()
             .status(StatusCode::OK)
@@ -138,13 +173,26 @@ pub fn get_static_file(file_path: &str, req_headers: &HeaderMap) -> StaticFile {
         let hash8 = &encode(file.metadata.sha256_hash())[..8];
         let etag = format!(r#""{:x}-{hash8}""#, file.data.len());
         let mime_type = mime_type_for_path(normalized, Some(file.metadata.mimetype()));
+        let cache_control = cache_control_for_path(normalized);
+        if if_none_match_matches(req_headers, &etag) {
+            return StaticFile(Some(ResolvedStaticFile {
+                data: Cow::Borrowed(&[]),
+                mime_type,
+                etag,
+                cache_control,
+                content_encoding: None,
+                vary_accept_encoding: false,
+                not_modified: true,
+            }));
+        }
         return StaticFile(Some(ResolvedStaticFile {
             data: file.data,
             mime_type,
             etag,
-            cache_control: cache_control_for_path(normalized),
+            cache_control,
             content_encoding: None,
             vary_accept_encoding: false,
+            not_modified: false,
         }));
     }
 
@@ -155,6 +203,17 @@ pub fn get_static_file(file_path: &str, req_headers: &HeaderMap) -> StaticFile {
 
         if accepts_brotli(req_headers) {
             let etag = format!(r#""{:x}-{hash8}-br""#, file.data.len());
+            if if_none_match_matches(req_headers, &etag) {
+                return StaticFile(Some(ResolvedStaticFile {
+                    data: Cow::Borrowed(&[]),
+                    mime_type,
+                    etag,
+                    cache_control,
+                    content_encoding: Some("br"),
+                    vary_accept_encoding: true,
+                    not_modified: true,
+                }));
+            }
             return StaticFile(Some(ResolvedStaticFile {
                 data: file.data,
                 mime_type,
@@ -162,11 +221,24 @@ pub fn get_static_file(file_path: &str, req_headers: &HeaderMap) -> StaticFile {
                 cache_control,
                 content_encoding: Some("br"),
                 vary_accept_encoding: true,
+                not_modified: false,
+            }));
+        }
+
+        let etag = format!(r#""{:x}-{hash8}""#, file.data.len());
+        if if_none_match_matches(req_headers, &etag) {
+            return StaticFile(Some(ResolvedStaticFile {
+                data: Cow::Borrowed(&[]),
+                mime_type,
+                etag,
+                cache_control,
+                content_encoding: None,
+                vary_accept_encoding: true,
+                not_modified: true,
             }));
         }
 
         if let Ok(decoded) = decompress_brotli(file.data.as_ref()) {
-            let etag = format!(r#""{:x}-{hash8}""#, decoded.len());
             return StaticFile(Some(ResolvedStaticFile {
                 data: Cow::Owned(decoded),
                 mime_type,
@@ -174,6 +246,7 @@ pub fn get_static_file(file_path: &str, req_headers: &HeaderMap) -> StaticFile {
                 cache_control,
                 content_encoding: None,
                 vary_accept_encoding: true,
+                not_modified: false,
             }));
         }
     }
@@ -491,6 +564,7 @@ mod tests {
         assert_eq!(resp_raw_br.status(), StatusCode::NOT_FOUND);
 
         let resp_missing = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/nonexistent.js")
@@ -500,5 +574,73 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp_missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn returns_304_not_modified_for_matching_if_none_match() {
+        let path = if Assets::get("index.html").is_some() || Assets::get("index.html.br").is_some()
+        {
+            "index.html"
+        } else {
+            return;
+        };
+
+        let mut br_headers = HeaderMap::new();
+        br_headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        let br_resp = get_static_file(path, &br_headers).into_response();
+        assert_eq!(br_resp.status(), StatusCode::OK);
+        let br_etag = br_resp
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+
+        let mut cond_br = HeaderMap::new();
+        cond_br.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        cond_br.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_str(&br_etag).unwrap(),
+        );
+        let not_mod_br = get_static_file(path, &cond_br).into_response();
+        assert_eq!(not_mod_br.status(), StatusCode::NOT_MODIFIED);
+        assert!(to_bytes(not_mod_br.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let plain_headers = HeaderMap::new();
+        let plain_resp = get_static_file(path, &plain_headers).into_response();
+        assert_eq!(plain_resp.status(), StatusCode::OK);
+        let plain_etag = plain_resp
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+
+        let mut weak_cond = HeaderMap::new();
+        weak_cond.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_str(&format!(r#""stale", W/{plain_etag}"#)).unwrap(),
+        );
+        let not_mod_plain = get_static_file(path, &weak_cond).into_response();
+        assert_eq!(not_mod_plain.status(), StatusCode::NOT_MODIFIED);
+        assert!(to_bytes(not_mod_plain.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let mut mismatch = HeaderMap::new();
+        mismatch.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static(r#""does-not-match""#),
+        );
+        assert_eq!(
+            get_static_file(path, &mismatch).into_response().status(),
+            StatusCode::OK
+        );
     }
 }

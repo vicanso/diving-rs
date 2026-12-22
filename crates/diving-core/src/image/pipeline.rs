@@ -17,7 +17,8 @@ use super::scan::{
 use crate::error::{Error, IoSnafu, Result};
 use crate::sensitive::SensitivePatterns;
 use crate::store::{
-    read_analysis, read_last_known, remember_digest, touch_blob_times, write_analysis, CacheStore,
+    read_analysis, read_last_known, remember_digest, touch_blob_times, write_analysis_with_ref,
+    CacheStore,
 };
 use crate::tl_info;
 use diving_model::{
@@ -51,6 +52,7 @@ pub(crate) struct PipelineContext {
     pub(crate) block_private_hosts: bool,
     pub(crate) registries: Arc<RegistryRuleSet>,
     pub(crate) rule_clients: Arc<HashMap<usize, reqwest::Client>>,
+    pub(crate) background_cache_writes: bool,
 }
 
 pub(crate) struct PipelineOptions {
@@ -311,7 +313,12 @@ async fn analyze_client(
     }
     let entrypoint_hints = Arc::new(collect_entrypoint_hints(&config));
     let mut info_list = client
-        .get_all_layer_info(params, &mut manifest.layers, entrypoint_hints)
+        .get_all_layer_info(
+            params,
+            &mut manifest.layers,
+            &config.rootfs.diff_ids,
+            entrypoint_hints,
+        )
         .await?;
 
     tl_info!(repo = repo.as_str(), tag = tag, "analyze image done");
@@ -377,6 +384,9 @@ async fn analyze_client(
             image_total_size,
             ..
         } = scan;
+        for info in &mut info_list {
+            info.files = Vec::new();
+        }
 
         let concurrency = resolve_layer_concurrency(configured_concurrency, layers.len());
         let started = Instant::now();
@@ -469,9 +479,17 @@ async fn analyze_client(
     let result = Arc::new(result);
 
     if let Some((digest, cache_arch)) = &cache_key {
-        write_analysis(&ctx.store, digest, cache_arch, Arc::clone(&result)).await;
         let image_ref = image_ref_key(&client.registry, &params.repo(), &params.tag);
-        remember_digest(&ctx.store, &image_ref, &params.arch, digest).await;
+        write_analysis_with_ref(
+            Arc::clone(&ctx.store),
+            digest,
+            cache_arch,
+            &image_ref,
+            &params.arch,
+            Arc::clone(&result),
+            ctx.background_cache_writes,
+        )
+        .await;
     }
 
     Ok(result)
@@ -612,7 +630,7 @@ pub(crate) async fn analyze_or_last_known(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{is_safe_blob_id, sha256_hex, CacheConfig};
+    use crate::store::{is_safe_blob_id, read_layer_cache, sha256_hex, CacheConfig};
     use crate::Analyzer;
     use diving_model::DiffOptions;
     use serde_json::{json, to_vec};
@@ -680,6 +698,7 @@ mod tests {
             block_private_hosts: false,
             registries: Arc::new(RegistryRuleSet::default()),
             rule_clients: Arc::new(HashMap::new()),
+            background_cache_writes: false,
         }
     }
 
@@ -918,5 +937,88 @@ mod tests {
         assert!(!analyzer.has_layer_blob(
             "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn docker_save_tar_reuses_warm_layer_cache_via_diff_id() {
+        let dir = tempdir().unwrap();
+        let layer_dir = dir.path().join("layers");
+        let analysis_dir = dir.path().join("analysis");
+        let cfg = CacheConfig::persistent(&layer_dir, &analysis_dir);
+        let store = Arc::new(CacheStore::from_config(cfg).unwrap());
+        let ctx = test_ctx(store);
+
+        let dup_payload = [0x42u8; 64 * 1024];
+        let layer1 = make_tar(&[
+            ("etc/os-release", b"PRETTY_NAME=\"Test Linux\"\n"),
+            ("a/shared.dat", &dup_payload),
+        ]);
+        let layer1_diff_id = format!("sha256:{}", sha256_hex(&layer1));
+        let layer2 = make_tar(&[("app/config.json", b"{\"v\":1}")]);
+        let layer2_diff_id = format!("sha256:{}", sha256_hex(&layer2));
+
+        let build_tar = |app_tag: &str| {
+            let cfg_json = json!({
+                "architecture": "amd64",
+                "os": "linux",
+                "created": "2024-06-01T00:00:00Z",
+                "history": [
+                    {"created": "2024-01-01T00:00:00Z", "created_by": "ADD rootfs.tar /"},
+                    {"created": "2024-06-01T00:00:00Z", "created_by": "COPY config.json /app/config.json"}
+                ],
+                "rootfs": {"type": "layers", "diff_ids": [layer1_diff_id, layer2_diff_id]}
+            });
+            let manifest = json!([{
+                "Config": "config.json",
+                "RepoTags": [app_tag],
+                "Layers": ["layer1/layer.tar", "layer2/layer.tar"]
+            }]);
+            make_tar(&[
+                ("manifest.json", manifest.to_string().as_bytes()),
+                ("config.json", cfg_json.to_string().as_bytes()),
+                ("layer1/layer.tar", &layer1),
+                ("layer2/layer.tar", &layer2),
+            ])
+        };
+
+        let tmp1 = TempBuilder::new().suffix(".tar").tempfile().unwrap();
+        write_bytes(tmp1.path(), build_tar("svc:v1")).unwrap();
+        let res1 = analyze_saved_tar(
+            &ctx,
+            tmp1,
+            "",
+            PipelineOptions {
+                lang: Lang::En,
+                verify_dup: true,
+                credentials: None,
+                on_progress: None,
+            },
+        )
+        .await
+        .expect("cold docker save tar");
+
+        // Second tar has the same layer1/layer2 diff_ids and an empty/corrupt tar entry? No — real
+        // second saved tar hits blob + DVLY layer cache under `layer1_diff_id` / `layer2_diff_id`.
+        assert!(read_layer_cache(&ctx.store, &layer1_diff_id).is_some());
+        assert!(read_layer_cache(&ctx.store, &layer2_diff_id).is_some());
+
+        let tmp2 = TempBuilder::new().suffix(".tar").tempfile().unwrap();
+        write_bytes(tmp2.path(), build_tar("svc:v2")).unwrap();
+        let res2 = analyze_saved_tar(
+            &ctx,
+            tmp2,
+            "",
+            PipelineOptions {
+                lang: Lang::En,
+                verify_dup: true,
+                credentials: None,
+                on_progress: None,
+            },
+        )
+        .await
+        .expect("warm docker save tar via diff_id");
+
+        assert_eq!(res1.file_tree_list, res2.file_tree_list);
+        assert_eq!(res1.base_os, res2.base_os);
     }
 }

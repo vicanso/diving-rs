@@ -13,7 +13,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::i18n::{self, Lang};
 use crate::image_ref::normalize_arch;
 use crate::markdown::{clip, icon};
-use crate::oci::{final_filesystem, DockerAnalyzeResult, FinalFile, ImageLayer};
+use crate::oci::{
+    build_fs_dir, final_filesystem_vec, DockerAnalyzeResult, FileTreeItem, FinalFile, FsDir,
+    FsEntry, ImageLayer, Op, UnixMode,
+};
 use crate::recommend::Recommendation;
 
 /// Files kept per change kind (largest first); the counts and byte totals
@@ -573,16 +576,16 @@ fn tree_start_for_skipped(layers: &[ImageLayer], skip_file_layers: usize) -> usi
         .map_or(layers.len(), |(idx, _)| idx + 1)
 }
 
-fn scoped_filesystem(
+fn scoped_filesystem_vec(
     result: &DockerAnalyzeResult,
     tree_start: usize,
-) -> BTreeMap<String, FinalFile> {
+) -> Vec<(String, FinalFile)> {
     if tree_start == 0 {
-        return final_filesystem(&result.file_tree_list);
+        return final_filesystem_vec(&result.file_tree_list);
     }
     let slice = result.file_tree_list.get(tree_start..).unwrap_or(&[]);
-    let mut fs = final_filesystem(slice);
-    for file in fs.values_mut() {
+    let mut fs = final_filesystem_vec(slice);
+    for (_, file) in &mut fs {
         file.layer += tree_start;
     }
     fs
@@ -931,11 +934,653 @@ fn changed_sort_key(c: &FileChange) -> (u64, bool, bool, bool, u64) {
     )
 }
 
-#[derive(Clone, Copy)]
-struct HashCandidate<'a> {
-    path: &'a str,
-    base: &'a FinalFile,
-    target: &'a FinalFile,
+#[derive(Clone)]
+struct HashCandidate {
+    path: String,
+    base_layer: usize,
+    target_layer: usize,
+    size: u64,
+    mode: UnixMode,
+}
+
+#[derive(Clone)]
+enum UpperLeaf<'a> {
+    AddedNew(FinalFile),
+    OverwriteShared {
+        shared_layer: usize,
+        shared_item: &'a FileTreeItem,
+        file: FinalFile,
+    },
+    DeletedShared {
+        shared_layer: usize,
+        shared_item: &'a FileTreeItem,
+    },
+}
+
+enum UpperNode<'a> {
+    Leaf(UpperLeaf<'a>),
+    Dir(UpperDir<'a>),
+}
+
+#[derive(Default)]
+struct UpperDir<'a> {
+    entries: FxHashMap<&'a str, UpperNode<'a>>,
+}
+
+impl<'a> UpperDir<'a> {
+    fn file_count_delta(&self) -> isize {
+        let mut delta = 0isize;
+        for node in self.entries.values() {
+            match node {
+                UpperNode::Leaf(leaf) => match leaf {
+                    UpperLeaf::AddedNew(_) => delta += 1,
+                    UpperLeaf::DeletedShared { .. } => delta -= 1,
+                    UpperLeaf::OverwriteShared { .. } => {}
+                },
+                UpperNode::Dir(sub) => delta += sub.file_count_delta(),
+            }
+        }
+        delta
+    }
+}
+
+fn shared_trees_match(
+    base: &DockerAnalyzeResult,
+    target: &DockerAnalyzeResult,
+    base_shared_end: usize,
+    target_shared_end: usize,
+) -> bool {
+    if base.file_tree_list.len() < base_shared_end
+        || target.file_tree_list.len() < target_shared_end
+    {
+        return false;
+    }
+    let mut b_iter = base.layers[..base_shared_end]
+        .iter()
+        .zip(&base.file_tree_list[..base_shared_end])
+        .filter(|(l, _)| !l.empty)
+        .map(|(_, t)| t);
+    let mut t_iter = target.layers[..target_shared_end]
+        .iter()
+        .zip(&target.file_tree_list[..target_shared_end])
+        .filter(|(l, _)| !l.empty)
+        .map(|(_, t)| t);
+    loop {
+        match (b_iter.next(), t_iter.next()) {
+            (None, None) => return true,
+            (Some(bt), Some(tt)) => {
+                if bt.len() != tt.len()
+                    || bt.first().map(|n| n.name.as_str()) != tt.first().map(|n| n.name.as_str())
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn mark_shared_deleted<'a>(sdir: &'a FsDir<'a>) -> UpperDir<'a> {
+    let mut entries = FxHashMap::with_capacity_and_hasher(sdir.entries.len(), Default::default());
+    for (&k, entry) in &sdir.entries {
+        let node = match entry {
+            FsEntry::File { layer, item } => UpperNode::Leaf(UpperLeaf::DeletedShared {
+                shared_layer: *layer,
+                shared_item: item,
+            }),
+            FsEntry::Dir(sub) => UpperNode::Dir(mark_shared_deleted(sub)),
+        };
+        entries.insert(k, node);
+    }
+    UpperDir { entries }
+}
+
+fn split_upper_segments(name: &str, skip_leading_dot: bool) -> impl Iterator<Item = &str> {
+    let mut first = true;
+    name.split('/').filter(move |seg| {
+        if seg.is_empty() || (first && skip_leading_dot && *seg == ".") {
+            return false;
+        }
+        first = false;
+        true
+    })
+}
+
+fn shared_dir_child<'a>(shared: Option<&'a FsDir<'a>>, seg: &str) -> Option<&'a FsDir<'a>> {
+    match shared?.entries.get(seg)? {
+        FsEntry::Dir(sub) => Some(sub),
+        FsEntry::File { .. } => None,
+    }
+}
+
+fn apply_upper_removal_at<'a>(
+    upper: &mut UpperDir<'a>,
+    shared: Option<&'a FsDir<'a>>,
+    seg: &'a str,
+) {
+    upper.entries.remove(seg);
+    let Some(sentry) = shared.and_then(|s| s.entries.get(seg)) else {
+        return;
+    };
+    let node = match sentry {
+        FsEntry::File { layer, item } => UpperNode::Leaf(UpperLeaf::DeletedShared {
+            shared_layer: *layer,
+            shared_item: item,
+        }),
+        FsEntry::Dir(sub) => UpperNode::Dir(mark_shared_deleted(sub)),
+    };
+    upper.entries.insert(seg, node);
+}
+
+fn remove_upper_multi_segment<'a>(
+    mut u_cur: &mut UpperDir<'a>,
+    mut s_cur: Option<&'a FsDir<'a>>,
+    item: &'a FileTreeItem,
+    is_root: bool,
+) {
+    let mut segs = split_upper_segments(&item.name, is_root);
+    let Some(mut cur_seg) = segs.next() else {
+        return;
+    };
+    for next in segs {
+        let s_next = shared_dir_child(s_cur, cur_seg);
+        if !matches!(u_cur.entries.get(cur_seg), Some(UpperNode::Dir(_))) {
+            if s_next.is_some() {
+                u_cur
+                    .entries
+                    .insert(cur_seg, UpperNode::Dir(UpperDir::default()));
+            } else {
+                return;
+            }
+        }
+        u_cur = match u_cur.entries.get_mut(cur_seg) {
+            Some(UpperNode::Dir(d)) => d,
+            _ => unreachable!("inserted UpperDir"),
+        };
+        s_cur = s_next;
+        cur_seg = next;
+    }
+    if item.op == Op::Removed {
+        apply_upper_removal_at(u_cur, s_cur, cur_seg);
+    } else if !item.children.is_empty() {
+        if let Some(UpperNode::Dir(sub_upper)) = u_cur.entries.get_mut(cur_seg) {
+            apply_upper_removals(
+                &item.children,
+                sub_upper,
+                shared_dir_child(s_cur, cur_seg),
+                false,
+            );
+        }
+    }
+}
+
+fn apply_upper_removals<'a>(
+    items: &'a [FileTreeItem],
+    upper: &mut UpperDir<'a>,
+    shared: Option<&'a FsDir<'a>>,
+    is_root: bool,
+) {
+    for item in items {
+        let name = item.name.as_str();
+        if is_root && name == "." {
+            if !item.children.is_empty() {
+                apply_upper_removals(&item.children, &mut *upper, shared, false);
+            }
+            continue;
+        }
+        if !name.contains('/') {
+            if item.op == Op::Removed && !name.is_empty() {
+                apply_upper_removal_at(&mut *upper, shared, name);
+            } else if !item.children.is_empty() {
+                if !matches!(upper.entries.get(name), Some(UpperNode::Dir(_)))
+                    && shared_dir_child(shared, name).is_some()
+                {
+                    let has_upper_file = matches!(
+                        upper.entries.get(name),
+                        Some(UpperNode::Leaf(
+                            UpperLeaf::AddedNew(_) | UpperLeaf::DeletedShared { .. }
+                        ))
+                    );
+                    if !has_upper_file {
+                        upper
+                            .entries
+                            .insert(name, UpperNode::Dir(UpperDir::default()));
+                    }
+                }
+                if let Some(UpperNode::Dir(sub_upper)) = upper.entries.get_mut(name) {
+                    apply_upper_removals(
+                        &item.children,
+                        sub_upper,
+                        shared_dir_child(shared, name),
+                        false,
+                    );
+                }
+            }
+            continue;
+        }
+        remove_upper_multi_segment(&mut *upper, shared, item, is_root);
+    }
+}
+
+fn ensure_upper_dir_at<'a, 'b>(upper: &'b mut UpperDir<'a>, seg: &'a str) -> &'b mut UpperDir<'a> {
+    if !matches!(upper.entries.get(seg), Some(UpperNode::Dir(_))) {
+        upper
+            .entries
+            .insert(seg, UpperNode::Dir(UpperDir::default()));
+    }
+    match upper.entries.get_mut(seg) {
+        Some(UpperNode::Dir(sub)) => sub,
+        _ => unreachable!("inserted UpperDir"),
+    }
+}
+
+fn apply_upper_leaf_insert<'a>(
+    upper: &mut UpperDir<'a>,
+    shared: Option<&'a FsDir<'a>>,
+    seg: &'a str,
+    file: FinalFile,
+) {
+    if let Some(UpperNode::Leaf(slot)) = upper.entries.get_mut(seg) {
+        match slot {
+            UpperLeaf::AddedNew(prev) => *prev = file,
+            UpperLeaf::OverwriteShared { file: prev, .. } => *prev = file,
+            UpperLeaf::DeletedShared {
+                shared_layer,
+                shared_item,
+            } => {
+                *slot = UpperLeaf::OverwriteShared {
+                    shared_layer: *shared_layer,
+                    shared_item,
+                    file,
+                };
+            }
+        }
+        return;
+    }
+    let leaf = match shared.and_then(|s| s.entries.get(seg)) {
+        Some(FsEntry::File { layer, item }) => UpperLeaf::OverwriteShared {
+            shared_layer: *layer,
+            shared_item: item,
+            file,
+        },
+        _ => UpperLeaf::AddedNew(file),
+    };
+    upper.entries.insert(seg, UpperNode::Leaf(leaf));
+}
+
+fn add_upper_multi_segment<'a>(
+    mut u_cur: &mut UpperDir<'a>,
+    mut s_cur: Option<&'a FsDir<'a>>,
+    layer_idx: usize,
+    item: &'a FileTreeItem,
+    is_root: bool,
+) {
+    let mut segs = split_upper_segments(&item.name, is_root);
+    let Some(mut cur_seg) = segs.next() else {
+        return;
+    };
+    for next in segs {
+        u_cur = ensure_upper_dir_at(u_cur, cur_seg);
+        s_cur = shared_dir_child(s_cur, cur_seg);
+        cur_seg = next;
+    }
+    if !item.children.is_empty() {
+        let sub_upper = ensure_upper_dir_at(u_cur, cur_seg);
+        apply_upper_additions(
+            &item.children,
+            layer_idx,
+            sub_upper,
+            shared_dir_child(s_cur, cur_seg),
+            false,
+        );
+    } else if item.op != Op::Removed {
+        let file = FinalFile {
+            size: item.size,
+            layer: layer_idx,
+            link: item.link.clone(),
+            mode: item.mode,
+        };
+        apply_upper_leaf_insert(u_cur, s_cur, cur_seg, file);
+    }
+}
+
+fn apply_upper_additions<'a>(
+    items: &'a [FileTreeItem],
+    layer_idx: usize,
+    upper: &mut UpperDir<'a>,
+    shared: Option<&'a FsDir<'a>>,
+    is_root: bool,
+) {
+    if upper.entries.is_empty() && !items.is_empty() {
+        upper.entries.reserve(items.len());
+    }
+    for item in items {
+        let name = item.name.as_str();
+        if is_root && name == "." {
+            if !item.children.is_empty() {
+                apply_upper_additions(&item.children, layer_idx, &mut *upper, shared, false);
+            }
+            continue;
+        }
+        if !name.contains('/') {
+            if !item.children.is_empty() {
+                let sub_upper = ensure_upper_dir_at(&mut *upper, name);
+                apply_upper_additions(
+                    &item.children,
+                    layer_idx,
+                    sub_upper,
+                    shared_dir_child(shared, name),
+                    false,
+                );
+            } else if !name.is_empty() && item.op != Op::Removed {
+                let file = FinalFile {
+                    size: item.size,
+                    layer: layer_idx,
+                    link: item.link.clone(),
+                    mode: item.mode,
+                };
+                apply_upper_leaf_insert(&mut *upper, shared, name, file);
+            }
+            continue;
+        }
+        add_upper_multi_segment(&mut *upper, shared, layer_idx, item, is_root);
+    }
+}
+
+fn build_upper_dir<'a>(
+    trees: &'a [Vec<FileTreeItem>],
+    layer_offset: usize,
+    shared_root: &'a FsDir<'a>,
+) -> UpperDir<'a> {
+    let mut upper = UpperDir::default();
+    for (rel_idx, tree) in trees.iter().enumerate() {
+        if tree.is_empty() {
+            continue;
+        }
+        let layer_idx = layer_offset + rel_idx;
+        apply_upper_removals(tree, &mut upper, Some(shared_root), true);
+        apply_upper_additions(tree, layer_idx, &mut upper, Some(shared_root), true);
+    }
+    upper
+}
+
+struct SharedOverlay<'a> {
+    shared_root: &'a FsDir<'a>,
+    base_shared_ord: &'a HashMap<usize, usize>,
+    base_ord_to_layer: &'a [usize],
+    target_shared_ord: &'a HashMap<usize, usize>,
+    target_ord_to_layer: &'a [usize],
+}
+
+struct DiffAccum {
+    added: Vec<FileChange>,
+    removed: Vec<FileChange>,
+    changed: Vec<FileChange>,
+    hash_candidates: Vec<HashCandidate>,
+    skipped_by_cap: usize,
+}
+
+fn compare_equal_shared_pair(
+    path: &str,
+    bf: &FinalFile,
+    tf: &FinalFile,
+    in_same_shared: bool,
+    acc: &mut DiffAccum,
+) {
+    if bf.size != tf.size || bf.mode != tf.mode || bf.link != tf.link {
+        acc.changed
+            .push(file_change(path, Some(bf), Some(tf), false));
+    } else if !in_same_shared
+        && bf.size > 0
+        && bf.link.is_empty()
+        && tf.link.is_empty()
+        && !bf.mode.starts_with('d')
+        && !bf.mode.starts_with('l')
+    {
+        if is_hashable_regular_file(bf) && is_hashable_regular_file(tf) {
+            acc.hash_candidates.push(HashCandidate {
+                path: path.to_owned(),
+                base_layer: bf.layer,
+                target_layer: tf.layer,
+                size: bf.size,
+                mode: bf.mode,
+            });
+        } else {
+            acc.skipped_by_cap += 1;
+        }
+    }
+}
+
+fn shared_item_final_file(
+    shared_layer: usize,
+    shared_item: &FileTreeItem,
+    shared_ord: &HashMap<usize, usize>,
+    ord_to_layer: &[usize],
+) -> FinalFile {
+    let ord = shared_ord.get(&shared_layer).copied().unwrap_or(0);
+    FinalFile {
+        size: shared_item.size,
+        layer: ord_to_layer[ord],
+        link: shared_item.link.clone(),
+        mode: shared_item.mode,
+    }
+}
+
+fn resolve_upper_leaf<'a>(
+    leaf: &'a UpperLeaf<'a>,
+) -> (Option<&'a FinalFile>, Option<(usize, &'a FileTreeItem)>) {
+    match leaf {
+        UpperLeaf::AddedNew(file) => (Some(file), None),
+        UpperLeaf::OverwriteShared {
+            shared_layer,
+            shared_item,
+            file,
+        } => (Some(file), Some((*shared_layer, *shared_item))),
+        UpperLeaf::DeletedShared {
+            shared_layer,
+            shared_item,
+        } => (None, Some((*shared_layer, *shared_item))),
+    }
+}
+
+fn record_dir_delta(dir_deltas: &mut FxHashMap<String, (i64, i64)>, path: &str, db: i64, dt: i64) {
+    let bucket = dir_bucket(path);
+    if let Some(slot) = dir_deltas.get_mut(bucket) {
+        slot.0 += db;
+        slot.1 += dt;
+    } else {
+        dir_deltas.insert(bucket.to_owned(), (db, dt));
+    }
+}
+
+fn handle_single_upper_leaf(
+    path: &str,
+    leaf: &UpperLeaf<'_>,
+    is_target_override: bool,
+    overlay: &SharedOverlay<'_>,
+    dir_deltas: &mut FxHashMap<String, (i64, i64)>,
+    acc: &mut DiffAccum,
+) {
+    match leaf {
+        UpperLeaf::AddedNew(file) => {
+            if is_target_override {
+                record_dir_delta(dir_deltas, path, 0, file.size as i64);
+                acc.added.push(file_change(path, None, Some(file), false));
+            } else {
+                record_dir_delta(dir_deltas, path, file.size as i64, 0);
+                acc.removed.push(file_change(path, Some(file), None, false));
+            }
+        }
+        UpperLeaf::OverwriteShared {
+            shared_layer,
+            shared_item,
+            file,
+        } => {
+            let diff_bytes = file.size as i64 - shared_item.size as i64;
+            if is_target_override {
+                let other = shared_item_final_file(
+                    *shared_layer,
+                    shared_item,
+                    overlay.base_shared_ord,
+                    overlay.base_ord_to_layer,
+                );
+                record_dir_delta(dir_deltas, path, 0, diff_bytes);
+                compare_equal_shared_pair(path, &other, file, false, acc);
+            } else {
+                let other = shared_item_final_file(
+                    *shared_layer,
+                    shared_item,
+                    overlay.target_shared_ord,
+                    overlay.target_ord_to_layer,
+                );
+                record_dir_delta(dir_deltas, path, diff_bytes, 0);
+                compare_equal_shared_pair(path, file, &other, false, acc);
+            }
+        }
+        UpperLeaf::DeletedShared {
+            shared_layer,
+            shared_item,
+        } => {
+            if is_target_override {
+                let other = shared_item_final_file(
+                    *shared_layer,
+                    shared_item,
+                    overlay.base_shared_ord,
+                    overlay.base_ord_to_layer,
+                );
+                record_dir_delta(dir_deltas, path, 0, -(shared_item.size as i64));
+                acc.removed
+                    .push(file_change(path, Some(&other), None, false));
+            } else {
+                let other = shared_item_final_file(
+                    *shared_layer,
+                    shared_item,
+                    overlay.target_shared_ord,
+                    overlay.target_ord_to_layer,
+                );
+                record_dir_delta(dir_deltas, path, -(shared_item.size as i64), 0);
+                acc.added.push(file_change(path, None, Some(&other), false));
+            }
+        }
+    }
+}
+
+fn handle_single_upper_node(
+    node: &UpperNode<'_>,
+    path_buf: &mut String,
+    is_target_override: bool,
+    overlay: &SharedOverlay<'_>,
+    dir_deltas: &mut FxHashMap<String, (i64, i64)>,
+    acc: &mut DiffAccum,
+) {
+    match node {
+        UpperNode::Leaf(leaf) => {
+            handle_single_upper_leaf(path_buf, leaf, is_target_override, overlay, dir_deltas, acc);
+        }
+        UpperNode::Dir(dir) => {
+            for (&seg, child) in &dir.entries {
+                let saved = path_buf.len();
+                if saved > 0 {
+                    path_buf.push('/');
+                }
+                path_buf.push_str(seg);
+                handle_single_upper_node(
+                    child,
+                    path_buf,
+                    is_target_override,
+                    overlay,
+                    dir_deltas,
+                    acc,
+                );
+                path_buf.truncate(saved);
+            }
+        }
+    }
+}
+
+fn diff_upper_dirs(
+    base: &UpperDir<'_>,
+    target: &UpperDir<'_>,
+    path_buf: &mut String,
+    overlay: &SharedOverlay<'_>,
+    dir_deltas: &mut FxHashMap<String, (i64, i64)>,
+    acc: &mut DiffAccum,
+) {
+    for (&seg, bnode) in &base.entries {
+        let saved = path_buf.len();
+        if saved > 0 {
+            path_buf.push('/');
+        }
+        path_buf.push_str(seg);
+        match target.entries.get(seg) {
+            None => handle_single_upper_node(bnode, path_buf, false, overlay, dir_deltas, acc),
+            Some(tnode) => match (bnode, tnode) {
+                (UpperNode::Dir(bd), UpperNode::Dir(td)) => {
+                    diff_upper_dirs(bd, td, path_buf, overlay, dir_deltas, acc);
+                }
+                (UpperNode::Leaf(bl), UpperNode::Leaf(tl)) => {
+                    let (bf_opt, shared_b) = resolve_upper_leaf(bl);
+                    let (tf_opt, shared_t) = resolve_upper_leaf(tl);
+                    let shared_size = shared_b.or(shared_t).map_or(0, |(_, si)| si.size as i64);
+                    let db = bf_opt.map_or(0, |f| f.size as i64) - shared_size;
+                    let dt = tf_opt.map_or(0, |f| f.size as i64) - shared_size;
+                    record_dir_delta(dir_deltas, path_buf, db, dt);
+                    match (bf_opt, tf_opt) {
+                        (None, None) => {}
+                        (Some(bf), None) => {
+                            acc.removed
+                                .push(file_change(path_buf, Some(bf), None, false));
+                        }
+                        (None, Some(tf)) => {
+                            acc.added.push(file_change(path_buf, None, Some(tf), false));
+                        }
+                        (Some(bf), Some(tf)) => {
+                            compare_equal_shared_pair(path_buf, bf, tf, false, acc);
+                        }
+                    }
+                }
+                (UpperNode::Dir(_), UpperNode::Leaf(_))
+                | (UpperNode::Leaf(_), UpperNode::Dir(_)) => {
+                    handle_single_upper_node(bnode, path_buf, false, overlay, dir_deltas, acc);
+                    handle_single_upper_node(tnode, path_buf, true, overlay, dir_deltas, acc);
+                }
+            },
+        }
+        path_buf.truncate(saved);
+    }
+
+    for (&seg, tnode) in &target.entries {
+        if base.entries.contains_key(seg) {
+            continue;
+        }
+        let saved = path_buf.len();
+        if saved > 0 {
+            path_buf.push('/');
+        }
+        path_buf.push_str(seg);
+        handle_single_upper_node(tnode, path_buf, true, overlay, dir_deltas, acc);
+        path_buf.truncate(saved);
+    }
+}
+
+fn shared_dir_bucket_bytes(shared_root: &FsDir<'_>, bucket: &str) -> u64 {
+    if bucket.is_empty() {
+        return shared_root.direct_file_bytes();
+    }
+    let mut cursor = shared_root;
+    let mut depth = 0usize;
+    for seg in bucket.split('/') {
+        let Some(FsEntry::Dir(sub)) = cursor.entries.get(seg) else {
+            return 0;
+        };
+        cursor = sub;
+        depth += 1;
+    }
+    if depth < DIR_DEPTH {
+        cursor.direct_file_bytes()
+    } else {
+        cursor.subtree_bytes()
+    }
 }
 
 fn shared_layer_ordinals(
@@ -1008,82 +1653,167 @@ where
         opts.base_layer_mode,
     );
 
-    let base_tree_start = tree_start_for_skipped(&base.layers, part.base_skip);
-    let target_tree_start = tree_start_for_skipped(&target.layers, part.target_skip);
-    let base_fs = scoped_filesystem(base, base_tree_start);
-    let target_fs = scoped_filesystem(target, target_tree_start);
-
     let base_shared_ord = shared_layer_ordinals(&base_layers_all, part.shared);
     let target_shared_ord = shared_layer_ordinals(&target_layers_all, part.shared);
 
-    let mut added = vec![];
-    let mut removed = vec![];
-    let mut changed = vec![];
-    let mut hash_candidates = vec![];
-    let mut skipped_by_cap = 0usize;
-    let mut dirs: FxHashMap<&str, (u64, u64)> = FxHashMap::default();
+    let base_shared_end = if part.shared > 0 && !part.base_layers_ignored {
+        tree_start_for_skipped(&base.layers, part.shared)
+    } else {
+        0
+    };
+    let target_shared_end = if part.shared > 0 && !part.base_layers_ignored {
+        tree_start_for_skipped(&target.layers, part.shared)
+    } else {
+        0
+    };
+    let use_shared_overlay = part.shared > 0
+        && !part.base_layers_ignored
+        && shared_trees_match(base, target, base_shared_end, target_shared_end);
 
-    let mut base_iter = base_fs.iter().peekable();
-    let mut target_iter = target_fs.iter().peekable();
-    loop {
-        match (base_iter.peek(), target_iter.peek()) {
-            (None, None) => break,
-            (Some(&(bp, bf)), None) => {
-                dirs.entry(dir_bucket(bp)).or_default().0 += bf.size;
-                removed.push(file_change(bp, Some(bf), None, false));
-                base_iter.next();
+    let mut acc = DiffAccum {
+        added: vec![],
+        removed: vec![],
+        changed: vec![],
+        hash_candidates: vec![],
+        skipped_by_cap: 0,
+    };
+
+    // Declare owned collections outside so non-overlay branches clean up cleanly.
+    let base_fs_owned: Vec<(String, FinalFile)>;
+    let target_fs_owned: Vec<(String, FinalFile)>;
+    let mut dirs_owned: Vec<DirChange> = Vec::new();
+    let base_file_count: usize;
+    let target_file_count: usize;
+
+    if use_shared_overlay {
+        let base_ord_to_layer: Vec<usize> = base_layers_all[..part.shared]
+            .iter()
+            .map(|(l, _)| l - 1)
+            .collect();
+        let target_ord_to_layer: Vec<usize> = target_layers_all[..part.shared]
+            .iter()
+            .map(|(l, _)| l - 1)
+            .collect();
+        let shared_root = build_fs_dir(&base.file_tree_list[..base_shared_end]);
+        let shared_leaf_count = shared_root.leaf_count() as isize;
+        let overlay = SharedOverlay {
+            shared_root: &shared_root,
+            base_shared_ord: &base_shared_ord,
+            base_ord_to_layer: &base_ord_to_layer,
+            target_shared_ord: &target_shared_ord,
+            target_ord_to_layer: &target_ord_to_layer,
+        };
+
+        let base_upper = build_upper_dir(
+            base.file_tree_list.get(base_shared_end..).unwrap_or(&[]),
+            base_shared_end,
+            &shared_root,
+        );
+        let target_upper = build_upper_dir(
+            target
+                .file_tree_list
+                .get(target_shared_end..)
+                .unwrap_or(&[]),
+            target_shared_end,
+            &shared_root,
+        );
+        base_file_count = (shared_leaf_count + base_upper.file_count_delta()).max(0) as usize;
+        target_file_count = (shared_leaf_count + target_upper.file_count_delta()).max(0) as usize;
+
+        let mut dir_deltas: FxHashMap<String, (i64, i64)> = FxHashMap::default();
+        let mut path_buf = String::with_capacity(128);
+        diff_upper_dirs(
+            &base_upper,
+            &target_upper,
+            &mut path_buf,
+            &overlay,
+            &mut dir_deltas,
+            &mut acc,
+        );
+
+        for (bucket, (b_delta, t_delta)) in dir_deltas {
+            if b_delta == t_delta {
+                continue;
             }
-            (None, Some(&(tp, tf))) => {
-                dirs.entry(dir_bucket(tp)).or_default().1 += tf.size;
-                added.push(file_change(tp, None, Some(tf), false));
-                target_iter.next();
+            let shared_base = shared_dir_bucket_bytes(overlay.shared_root, &bucket) as i64;
+            let base_size = (shared_base + b_delta).max(0) as u64;
+            let target_size = (shared_base + t_delta).max(0) as u64;
+            if base_size != target_size {
+                dirs_owned.push(DirChange {
+                    path: bucket,
+                    base_size,
+                    target_size,
+                });
             }
-            (Some(&(bp, bf)), Some(&(tp, tf))) => match bp.cmp(tp) {
-                Ordering::Less => {
+        }
+    } else {
+        let base_tree_start = tree_start_for_skipped(&base.layers, part.base_skip);
+        let target_tree_start = tree_start_for_skipped(&target.layers, part.target_skip);
+        base_fs_owned = scoped_filesystem_vec(base, base_tree_start);
+        target_fs_owned = scoped_filesystem_vec(target, target_tree_start);
+        base_file_count = base_fs_owned.len();
+        target_file_count = target_fs_owned.len();
+
+        let mut dirs: FxHashMap<&str, (u64, u64)> = FxHashMap::default();
+        let mut base_iter = base_fs_owned.iter().peekable();
+        let mut target_iter = target_fs_owned.iter().peekable();
+        loop {
+            match (base_iter.peek(), target_iter.peek()) {
+                (None, None) => break,
+                (Some(&(bp, bf)), None) => {
                     dirs.entry(dir_bucket(bp)).or_default().0 += bf.size;
-                    removed.push(file_change(bp, Some(bf), None, false));
+                    acc.removed.push(file_change(bp, Some(bf), None, false));
                     base_iter.next();
                 }
-                Ordering::Greater => {
+                (None, Some(&(tp, tf))) => {
                     dirs.entry(dir_bucket(tp)).or_default().1 += tf.size;
-                    added.push(file_change(tp, None, Some(tf), false));
+                    acc.added.push(file_change(tp, None, Some(tf), false));
                     target_iter.next();
                 }
-                Ordering::Equal => {
-                    let entry = dirs.entry(dir_bucket(tp)).or_default();
-                    entry.0 += bf.size;
-                    entry.1 += tf.size;
-                    if bf.size != tf.size || bf.mode != tf.mode || bf.link != tf.link {
-                        changed.push(file_change(tp, Some(bf), Some(tf), false));
-                    } else {
+                (Some(&(bp, bf)), Some(&(tp, tf))) => match bp.cmp(tp) {
+                    Ordering::Less => {
+                        dirs.entry(dir_bucket(bp)).or_default().0 += bf.size;
+                        acc.removed.push(file_change(bp, Some(bf), None, false));
+                        base_iter.next();
+                    }
+                    Ordering::Greater => {
+                        dirs.entry(dir_bucket(tp)).or_default().1 += tf.size;
+                        acc.added.push(file_change(tp, None, Some(tf), false));
+                        target_iter.next();
+                    }
+                    Ordering::Equal => {
+                        let entry = dirs.entry(dir_bucket(tp)).or_default();
+                        entry.0 += bf.size;
+                        entry.1 += tf.size;
                         let in_same_shared = matches!(
                             (base_shared_ord.get(&bf.layer), target_shared_ord.get(&tf.layer)),
                             (Some(a), Some(b)) if a == b
                         );
-                        if !in_same_shared
-                            && bf.size > 0
-                            && bf.link.is_empty()
-                            && tf.link.is_empty()
-                            && !bf.mode.starts_with('d')
-                            && !bf.mode.starts_with('l')
-                        {
-                            if is_hashable_regular_file(bf) && is_hashable_regular_file(tf) {
-                                hash_candidates.push(HashCandidate {
-                                    path: tp.as_str(),
-                                    base: bf,
-                                    target: tf,
-                                });
-                            } else {
-                                skipped_by_cap += 1;
-                            }
-                        }
+                        compare_equal_shared_pair(tp.as_str(), bf, tf, in_same_shared, &mut acc);
+                        base_iter.next();
+                        target_iter.next();
                     }
-                    base_iter.next();
-                    target_iter.next();
-                }
-            },
+                },
+            }
         }
+        dirs_owned = dirs
+            .into_iter()
+            .filter(|(_, (b, t))| b != t)
+            .map(|(path, (base_size, target_size))| DirChange {
+                path: path.to_string(),
+                base_size,
+                target_size,
+            })
+            .collect();
     }
+
+    let DiffAccum {
+        added,
+        removed,
+        mut changed,
+        hash_candidates,
+        skipped_by_cap,
+    } = acc;
 
     let mut content_verified = opts.verify_content && blobs_available;
     let mut content_verified_files = 0usize;
@@ -1097,11 +1827,11 @@ where
         let mut target_by_layer: BTreeMap<usize, HashSet<String>> = BTreeMap::new();
         for c in &hash_candidates {
             base_by_layer
-                .entry(c.base.layer)
+                .entry(c.base_layer)
                 .or_default()
                 .insert(c.path.to_string());
             target_by_layer
-                .entry(c.target.layer)
+                .entry(c.target_layer)
                 .or_default()
                 .insert(c.path.to_string());
         }
@@ -1139,15 +1869,27 @@ where
         }
 
         for c in hash_candidates {
-            let bh = base_hashes.get(&c.base.layer).and_then(|m| m.get(c.path));
+            let bh = base_hashes.get(&c.base_layer).and_then(|m| m.get(&c.path));
             let th = target_hashes
-                .get(&c.target.layer)
-                .and_then(|m| m.get(c.path));
+                .get(&c.target_layer)
+                .and_then(|m| m.get(&c.path));
             match (bh, th) {
                 (Some(bh), Some(th)) => {
                     content_verified_files += 1;
                     if bh != th {
-                        changed.push(file_change(c.path, Some(c.base), Some(c.target), true));
+                        let bf = FinalFile {
+                            size: c.size,
+                            layer: c.base_layer,
+                            link: String::new(),
+                            mode: c.mode,
+                        };
+                        let tf = FinalFile {
+                            size: c.size,
+                            layer: c.target_layer,
+                            link: String::new(),
+                            mode: c.mode,
+                        };
+                        changed.push(file_change(&c.path, Some(&bf), Some(&tf), true));
                     }
                 }
                 _ => {
@@ -1158,17 +1900,8 @@ where
         }
     }
 
-    let mut dirs: Vec<DirChange> = dirs
-        .into_iter()
-        .filter(|(_, (b, t))| b != t)
-        .map(|(path, (base_size, target_size))| DirChange {
-            path: path.to_string(),
-            base_size,
-            target_size,
-        })
-        .collect();
-    dirs.sort_by_key(|d| Reverse(d.delta().unsigned_abs()));
-    dirs.truncate(DIFF_MAX_DIRS);
+    dirs_owned.sort_by_key(|d| Reverse(d.delta().unsigned_abs()));
+    dirs_owned.truncate(DIFF_MAX_DIRS);
 
     let config_diff = diff_config(base, target);
     let runtime_diff = diff_runtime(base, target);
@@ -1225,8 +1958,8 @@ where
     let base_ids = rec_ids(&base.recommendations);
     let target_ids = rec_ids(&target.recommendations);
     ImageDiff {
-        base: side(base, base_fs.len()),
-        target: side(target, target_fs.len()),
+        base: side(base, base_file_count),
+        target: side(target, target_file_count),
         size_delta: target.total_size as i64 - base.total_size as i64,
         upper_size_delta,
         base_layers_ignored: part.base_layers_ignored,
@@ -1245,7 +1978,7 @@ where
         added: change_set(added, |f| f.target_size, |f| f.target_size),
         removed: change_set(removed, |f| f.base_size, |f| f.base_size),
         changed: change_set(changed, changed_retention_key, changed_sort_key),
-        dirs,
+        dirs: dirs_owned,
         config_diff,
         runtime_diff,
         parity,
@@ -1283,8 +2016,8 @@ fn file_change(
         base_size: base.map_or(0, |f| f.size),
         target_size: target.map_or(0, |f| f.size),
         layer: ref_file.map_or(0, |f| f.layer + 1),
-        base_mode: base.map_or_else(String::new, |f| f.mode.clone()),
-        target_mode: target.map_or_else(String::new, |f| f.mode.clone()),
+        base_mode: base.map_or_else(String::new, |f| f.mode.to_string()),
+        target_mode: target.map_or_else(String::new, |f| f.mode.to_string()),
         base_link: base.map_or_else(String::new, |f| f.link.clone()),
         target_link: target.map_or_else(String::new, |f| f.link.clone()),
         is_binary,
@@ -2527,5 +3260,145 @@ mod tests {
         assert_eq!(legacy.size_delta, 42);
         assert!(legacy.base_dockerfile.is_empty());
         assert!(legacy.target_dockerfile.is_empty());
+    }
+
+    #[test]
+    fn shared_prefix_overlay_matches_full_unshared_diff_across_whiteouts_and_overwrites() {
+        let env = ImageLayer {
+            empty: true,
+            ..Default::default()
+        };
+        let shared_trees = vec![
+            vec![
+                node(
+                    "usr",
+                    vec![node(
+                        "lib",
+                        vec![leaf("libc.so", 1000), leaf("libz.so", 200)],
+                    )],
+                ),
+                node(
+                    "var",
+                    vec![node("cache", vec![leaf("a.dat", 500), leaf("b.dat", 600)])],
+                ),
+                node("etc", vec![leaf("app.cfg", 40)]),
+            ],
+            vec![],
+            vec![
+                node("etc", vec![leaf("shared.txt", 120)]),
+                node("opt", vec![leaf("tool", 300)]),
+            ],
+        ];
+        let base_upper = vec![
+            // base deletes var/cache/a.dat, leaves b.dat, overwrites shared.txt same-size, deletes opt/tool and re-adds it
+            vec![
+                node(
+                    "var",
+                    vec![node(
+                        "cache",
+                        vec![FileTreeItem {
+                            op: Op::Removed,
+                            ..leaf("a.dat", 0)
+                        }],
+                    )],
+                ),
+                node("etc", vec![leaf("shared.txt", 120)]),
+                FileTreeItem {
+                    op: Op::Removed,
+                    ..leaf("opt", 0)
+                },
+                node("opt", vec![leaf("tool", 300)]),
+                node("app", vec![leaf("only_base.txt", 80)]),
+            ],
+        ];
+        let target_upper = vec![
+            // target deletes entire var/cache, adds app/new.txt, leaves shared.txt untouched, updates app.cfg
+            vec![
+                node(
+                    "var",
+                    vec![FileTreeItem {
+                        op: Op::Removed,
+                        ..leaf("cache", 0)
+                    }],
+                ),
+                node("etc", vec![leaf("app.cfg", 55)]),
+                node("app", vec![leaf("new.txt", 90)]),
+            ],
+        ];
+
+        let mut base_trees = shared_trees.clone();
+        base_trees.extend(base_upper);
+        let mut target_trees = shared_trees;
+        target_trees.extend(target_upper);
+
+        let base = image(
+            "svc:1",
+            vec![
+                layer("sha256:s1", 2340),
+                env.clone(),
+                layer("sha256:s2", 420),
+                layer("sha256:u1", 500),
+            ],
+            base_trees,
+            vec![],
+        );
+        let target = image(
+            "svc:2",
+            vec![
+                layer("sha256:s1", 2340),
+                env,
+                layer("sha256:s2", 420),
+                layer("sha256:u2", 145),
+            ],
+            target_trees,
+            vec![],
+        );
+
+        let fast = diff_images_with_opener(
+            &base,
+            &target,
+            &DiffOptions::default(),
+            true,
+            |is_target, _, _| {
+                let mut m = HashMap::new();
+                m.insert(
+                    "etc/shared.txt".into(),
+                    if is_target { "t" } else { "b" }.into(),
+                );
+                m.insert("opt/tool".into(), "same".into());
+                Some(m)
+            },
+        );
+        assert_eq!(fast.shared_layers, 2);
+
+        // Force non-overlay path by mutating shared layer 0 digest on a clone while keeping files identical.
+        let mut base_unshared = base.clone();
+        base_unshared.layers[0].digest = "sha256:s1-other".into();
+        let full = diff_images_with_opener(
+            &base_unshared,
+            &target,
+            &DiffOptions::default(),
+            true,
+            |is_target, _, _| {
+                let mut m = HashMap::new();
+                m.insert(
+                    "etc/shared.txt".into(),
+                    if is_target { "t" } else { "b" }.into(),
+                );
+                m.insert("opt/tool".into(), "same".into());
+                m.insert("usr/lib/libc.so".into(), "same".into());
+                m.insert("usr/lib/libz.so".into(), "same".into());
+                Some(m)
+            },
+        );
+        assert_eq!(full.shared_layers, 0);
+
+        assert_eq!(fast.base.file_count, full.base.file_count);
+        assert_eq!(fast.target.file_count, full.target.file_count);
+        assert_eq!(fast.added, full.added);
+        assert_eq!(fast.removed, full.removed);
+        assert_eq!(fast.changed, full.changed);
+        assert_eq!(fast.dirs, full.dirs);
+        assert_eq!(fast.parity, full.parity);
     }
 }

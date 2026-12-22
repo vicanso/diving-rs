@@ -1,3 +1,4 @@
+#[allow(deprecated)]
 use rustls::crypto::{ring::default_provider, CryptoProvider};
 use std::env;
 use std::io::stderr;
@@ -14,6 +15,7 @@ pub const EXIT_GATE_FAILED: i32 = 1;
 pub const EXIT_ERROR: i32 = 2;
 
 /// Install `ring` as the default `rustls` crypto provider if none is installed yet.
+#[allow(deprecated)]
 pub fn install_crypto_provider() {
     if CryptoProvider::get_default().is_none() {
         let _ = default_provider().install_default();

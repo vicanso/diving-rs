@@ -40,5 +40,6 @@ pub use state::{
 };
 pub use treemap::{
     FsNode, TreemapChildTile, TreemapRect, TreemapTile, build_final_tree, dominant_layer,
-    find_fs_node, layer_bytes, layout_treemap_tiles, slot_for_layer, squarify, top_three_layers,
+    find_fs_node, find_fs_node_with_prefix, join_child_path, layer_bytes, layout_treemap_tiles,
+    layout_treemap_tiles_at, slot_for_layer, squarify, top_three_layers,
 };

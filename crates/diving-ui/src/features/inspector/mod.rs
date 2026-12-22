@@ -942,12 +942,12 @@ mod tests {
                     name: "etc".to_owned(),
                     size: 120,
                     op: Op::Added,
-                    mode: "drwxr-xr-x".to_owned(),
+                    mode: "drwxr-xr-x".into(),
                     children: vec![FileTreeItem {
                         name: "alpine-release".to_owned(),
                         size: 120,
                         op: Op::Added,
-                        mode: "-rw-r--r--".to_owned(),
+                        mode: "-rw-r--r--".into(),
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -956,7 +956,7 @@ mod tests {
                     name: "app".to_owned(),
                     size: 2_000_000,
                     op: Op::Added,
-                    mode: "-rwxr-xr-x".to_owned(),
+                    mode: "-rwxr-xr-x".into(),
                     ..Default::default()
                 }],
             ],

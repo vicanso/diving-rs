@@ -739,7 +739,6 @@ fn global_progress_strip(state: AppState) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::fs;
     use std::panic::{self, Location};
     use std::sync::{Arc, Mutex, Once};
@@ -1124,7 +1123,7 @@ mod tests {
             key: "usr/bin/sh".to_owned(),
             name: "sh".to_owned(),
             link: "busybox".to_owned(),
-            mode: "lrwxrwxrwx".to_owned(),
+            mode: "lrwxrwxrwx".into(),
             uid: 0,
             gid: 0,
             size: 0,
@@ -1343,24 +1342,7 @@ mod tests {
             ..Default::default()
         });
         let summary = SharedRef::new(res.summary());
-        let mut children = BTreeMap::new();
-        children.insert(
-            "a.txt".to_owned(),
-            FsNode {
-                name: "a.txt".to_owned(),
-                path: "a.txt".to_owned(),
-                size: 256,
-                layer: Some(0),
-                children: BTreeMap::new(),
-            },
-        );
-        let root_node = FsNode {
-            name: "/".to_owned(),
-            path: String::new(),
-            size: 256,
-            layer: None,
-            children,
-        };
+        let root_node = FsNode::dir("/", vec![FsNode::file("a.txt", 256, 0)]);
 
         state.result.set(Some(res));
         state.summary.set(Some(summary));

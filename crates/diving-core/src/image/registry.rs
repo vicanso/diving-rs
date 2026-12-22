@@ -3,7 +3,9 @@ use super::layer::{
     get_files_from_layer_with_opts, ImageLayerInfo, LayerScanOptions, TarIndex, IO_BUF_SIZE,
 };
 use super::local::{read_oci_layout, LocalManifest, MANIFEST_ACCEPTS};
-use super::oci_image::{ImageConfig, ImageIndex, ImageManifest, ImageManifestLayer};
+use super::oci_image::{
+    ImageConfig, ImageIndex, ImageManifest, ImageManifestLayer, MIN_DUP_FILE_SIZE,
+};
 use super::registry_auth::{
     registry_host, resolve_for_registry, DockerConfig, RegistryCredentials, RegistryRule,
     RegistryRuleSet,
@@ -11,8 +13,8 @@ use super::registry_auth::{
 use super::scan::compression_label;
 use crate::error::{Error, IoSnafu, JsonSnafu, RequestSnafu, ResponseJsonSnafu, Result};
 use crate::store::{
-    read_layer_cache, save_blob_to_file, sha256_hex, sha256_hex_of_file, tmp_sibling_path,
-    touch_blob_times, write_layer_cache, CacheStore, CachedLayerData, LAYER_CACHE_SCHEMA,
+    read_layer_cache, read_probe_cache, save_blob_to_file, sha256_hex, sha256_hex_of_file,
+    tmp_sibling_path, touch_blob_times, write_layer_cache_ref, CacheStore, CachedLayerData,
 };
 use crate::tl_info;
 use crate::trace::{clone_value_from_task_local, TRACE_ID};
@@ -369,6 +371,48 @@ pub(crate) struct RegistryClient {
     pub(crate) cache_local_blobs: bool,
 }
 
+fn valid_uncompressed_diff_id(media_type: &str, diff_id: Option<&str>) -> Option<String> {
+    if media_type.contains("gzip") || media_type.contains("zstd") {
+        return None;
+    }
+    let hex = diff_id?.strip_prefix("sha256:")?;
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("sha256:{}", hex.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+fn can_use_blobless_layer_cache(
+    store: &CacheStore,
+    layer_digest: &str,
+    cached: &CachedLayerData,
+    verify_dup: bool,
+    hints: &EntrypointHints,
+) -> bool {
+    if verify_dup
+        && cached.file_hashes.is_empty()
+        && cached
+            .files
+            .iter()
+            .any(|f| f.is_whiteout.is_none() && f.link.is_empty() && f.size >= MIN_DUP_FILE_SIZE)
+    {
+        return false;
+    }
+    if !hints.is_empty()
+        && cached.files.iter().any(|f| {
+            f.is_whiteout.is_none()
+                && f.link.is_empty()
+                && f.size > 0
+                && hints.matches(&f.path)
+                && read_probe_cache(store, layer_digest, &f.path).is_none()
+        })
+    {
+        return false;
+    }
+    true
+}
+
 fn parse_oci_sha256_digest(entry: &str) -> Option<String> {
     let hex = entry.strip_prefix("blobs/sha256/")?;
     if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -436,17 +480,17 @@ fn persist_layer_cache(store: &CacheStore, digest: &str, info: &ImageLayerInfo) 
     if digest.is_empty() {
         return;
     }
-    let cached = CachedLayerData {
-        schema_version: LAYER_CACHE_SCHEMA,
-        size: info.size,
-        unpack_size: info.unpack_size,
-        files: info.files.clone(),
-        os_release: info.os_release.clone(),
-        content_secrets: info.content_secrets.clone(),
-        file_hashes: info.file_hashes.clone(),
-        unstripped_candidates: info.unstripped_candidates.clone(),
-    };
-    write_layer_cache(store, digest, &cached);
+    write_layer_cache_ref(
+        store,
+        digest,
+        info.size,
+        info.unpack_size,
+        &info.files,
+        info.os_release.as_ref(),
+        &info.content_secrets,
+        &info.file_hashes,
+        &info.unstripped_candidates,
+    );
 }
 
 fn scan_and_cache_local_layer(
@@ -455,9 +499,12 @@ fn scan_and_cache_local_layer(
     entry: &str,
     media_type: &str,
     size: u64,
+    diff_id_hint: Option<&str>,
     scan_opts: &LayerScanOptions<'_>,
 ) -> Result<(ImageLayerInfo, String)> {
-    if let Some(known) = parse_oci_sha256_digest(entry) {
+    let known = parse_oci_sha256_digest(entry)
+        .or_else(|| valid_uncompressed_diff_id(media_type, diff_id_hint));
+    if let Some(known) = known {
         let dest = store.blob_path(&known);
         if fs::metadata(&dest)
             .map(|m| m.len() == size)
@@ -1126,6 +1173,7 @@ impl RegistryClient {
         &self,
         params: &DockerImageParams,
         layer: ImageManifestLayer,
+        diff_id: Option<String>,
         entrypoint_hints: Arc<EntrypointHints>,
     ) -> Result<(ImageLayerInfo, Option<String>)> {
         let img = &params.img;
@@ -1149,13 +1197,29 @@ impl RegistryClient {
                         &digest,
                         &media_type,
                         size,
+                        diff_id.as_deref(),
                         &scan_opts,
                     )?;
                     Ok((info, Some(cached_digest)))
                 } else {
-                    if let Some(known) = parse_oci_sha256_digest(&digest) {
-                        if let Some(cached) = read_layer_cache(&store, &known) {
-                            return Ok((layer_info_from_cache(cached), None));
+                    let known = (!store.is_ephemeral())
+                        .then(|| {
+                            parse_oci_sha256_digest(&digest).or_else(|| {
+                                valid_uncompressed_diff_id(&media_type, diff_id.as_deref())
+                            })
+                        })
+                        .flatten();
+                    if let Some(known) = known.as_deref() {
+                        if let Some(cached) = read_layer_cache(&store, known) {
+                            if can_use_blobless_layer_cache(
+                                &store,
+                                &digest,
+                                &cached,
+                                verify_dup,
+                                entrypoint_hints.as_ref(),
+                            ) {
+                                return Ok((layer_info_from_cache(cached), None));
+                            }
                         }
                     }
                     let (reader, actual_size) = index.open_reader(&digest)?;
@@ -1165,8 +1229,8 @@ impl RegistryClient {
                         actual_size,
                         &scan_opts,
                     )?;
-                    if let Some(known) = parse_oci_sha256_digest(&digest) {
-                        persist_layer_cache(&store, &known, &info);
+                    if let Some(known) = known.as_deref() {
+                        persist_layer_cache(&store, known, &info);
                     }
                     Ok((info, None))
                 }
@@ -1289,6 +1353,7 @@ impl RegistryClient {
         &self,
         params: &DockerImageParams,
         layers: &mut [ImageManifestLayer],
+        diff_ids: &[String],
         entrypoint_hints: Arc<EntrypointHints>,
     ) -> Result<Vec<ImageLayerInfo>> {
         if layers.len() > MAX_LAYERS_PER_IMAGE {
@@ -1306,18 +1371,19 @@ impl RegistryClient {
         let sem = Arc::new(Semaphore::new(threads));
 
         let mut handles = Vec::with_capacity(layers.len());
-        for layer in layers.iter().cloned() {
+        for (idx, layer) in layers.iter().cloned().enumerate() {
             let client = self.clone();
             let p = params.clone();
             let sem = sem.clone();
             let tid = trace_id.clone();
             let hints = entrypoint_hints.clone();
+            let diff_id = diff_ids.get(idx).cloned();
             handles.push(tokio::spawn(async move {
                 let _permit = sem.acquire().await.map_err(|_| Error::Other {
                     message: "layer semaphore closed".to_string(),
                 })?;
                 TRACE_ID
-                    .scope(tid, client.get_layer_files(&p, layer, hints))
+                    .scope(tid, client.get_layer_files(&p, layer, diff_id, hints))
                     .await
             }));
         }

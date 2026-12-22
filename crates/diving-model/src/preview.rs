@@ -163,6 +163,8 @@ pub struct FilePreviewResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImagePreviewMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<MediaPreviewMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<ArchivePreviewMeta>,
@@ -393,6 +395,7 @@ mod tests {
             compression: None,
             formatted_content: None,
             image: None,
+            data_uri: None,
             media: None,
             archive: None,
             structured: None,

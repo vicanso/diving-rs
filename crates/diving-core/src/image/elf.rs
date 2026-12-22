@@ -5,7 +5,7 @@ use super::oci_image::ImageConfig;
 use crate::store::{
     read_probe_cache, touch_blob_times, write_probe_cache, CacheStore, CachedProbeData,
 };
-use diving_model::{FileTreeItem, ImageLayer, Op};
+use diving_model::{FileTreeItem, ImageLayer, Op, UnixMode};
 pub use diving_model::{RuntimeCompat, UnstrippedBinary};
 use goblin::container::Ctx;
 use goblin::elf::section_header::{SectionHeader, SHT_NOBITS};
@@ -479,7 +479,10 @@ fn locate_file_in_layers(path: &str, file_tree_list: &[Vec<FileTreeItem>]) -> Op
     None
 }
 
-fn find_leaf(path: &str, file_tree_list: &[Vec<FileTreeItem>]) -> Option<(usize, String, String)> {
+fn find_leaf(
+    path: &str,
+    file_tree_list: &[Vec<FileTreeItem>],
+) -> Option<(usize, UnixMode, String)> {
     let path = normalize_tar_path(path);
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     for (idx, tree) in file_tree_list.iter().enumerate().rev() {
@@ -487,7 +490,7 @@ fn find_leaf(path: &str, file_tree_list: &[Vec<FileTreeItem>]) -> Option<(usize,
             if leaf.op == Op::Removed {
                 return None;
             }
-            return Some((idx, leaf.mode.clone(), leaf.link.clone()));
+            return Some((idx, leaf.mode, leaf.link.clone()));
         }
     }
     None

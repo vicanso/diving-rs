@@ -7,6 +7,7 @@ use super::ImageFileInfo;
 use crate::error::{Error, IoSnafu, Result, TarSnafu};
 use crate::sensitive::{scan_content_secrets, should_scan_content};
 use crate::store::LayerUnstrippedEntry;
+use crate::UnixMode;
 use flate2::read::MultiGzDecoder as GzipDecoder;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -84,61 +85,6 @@ fn file_type_bits(entry_type: EntryType) -> u32 {
 pub(crate) struct LayerScanOptions<'a> {
     pub(crate) compute_hashes: bool,
     pub(crate) entrypoint_hints: Option<&'a EntrypointHints>,
-}
-
-fn format_unix_mode(mode: u32) -> String {
-    match mode {
-        0o100644 => return "-rw-r--r--".to_owned(),
-        0o100755 => return "-rwxr-xr-x".to_owned(),
-        0o120777 => return "lrwxrwxrwx".to_owned(),
-        0o100600 => return "-rw-------".to_owned(),
-        0o100444 => return "-r--r--r--".to_owned(),
-        0o100664 => return "-rw-rw-r--".to_owned(),
-        0o100775 => return "-rwxrwxr-x".to_owned(),
-        0o040755 => return "drwxr-xr-x".to_owned(),
-        0o100640 => return "-rw-r-----".to_owned(),
-        0o100750 => return "-rwxr-x---".to_owned(),
-        0o104755 => return "-rwsr-xr-x".to_owned(),
-        0o100666 => return "-rw-rw-rw-".to_owned(),
-        0o100777 => return "-rwxrwxrwx".to_owned(),
-        _ => {}
-    }
-    let mut out = [b'-'; 10];
-    out[0] = match mode & 0o170000 {
-        0o040000 => b'd',
-        0o120000 => b'l',
-        0o020000 => b'c',
-        0o060000 => b'b',
-        0o010000 => b'p',
-        0o140000 => b's',
-        _ => b'-',
-    };
-    let rwx = |dst: &mut [u8], bits: u32, special: bool, special_char: u8, special_upper: u8| {
-        dst[0] = if (bits & 4) != 0 { b'r' } else { b'-' };
-        dst[1] = if (bits & 2) != 0 { b'w' } else { b'-' };
-        dst[2] = match ((bits & 1) != 0, special) {
-            (true, true) => special_char,
-            (false, true) => special_upper,
-            (true, false) => b'x',
-            (false, false) => b'-',
-        };
-    };
-    rwx(
-        &mut out[1..4],
-        (mode >> 6) & 7,
-        (mode & 0o4000) != 0,
-        b's',
-        b'S',
-    );
-    rwx(
-        &mut out[4..7],
-        (mode >> 3) & 7,
-        (mode & 0o2000) != 0,
-        b's',
-        b'S',
-    );
-    rwx(&mut out[7..10], mode & 7, (mode & 0o1000) != 0, b't', b'T');
-    String::from_utf8(out.to_vec()).unwrap_or_default()
 }
 
 struct CollectedLayer {
@@ -250,8 +196,8 @@ fn collect_tar_entries<R: Read>(
         };
 
         let mode = (header.mode().context(TarSnafu {})? & 0o7777) | file_type_bits(entry_type);
-        let uid = header.uid().context(TarSnafu {})?;
-        let gid = header.gid().context(TarSnafu {})?;
+        let uid = u32::try_from(header.uid().context(TarSnafu {})?).unwrap_or(u32::MAX);
+        let gid = u32::try_from(header.gid().context(TarSnafu {})?).unwrap_or(u32::MAX);
         let size = file.size();
 
         // Single-pass capture of base-OS release, text secrets, blake3 hashes, unstripped ELFs, and entrypoint binary.
@@ -383,7 +329,7 @@ fn collect_tar_entries<R: Read>(
             path,
             link,
             size,
-            mode: format_unix_mode(mode),
+            mode: UnixMode::from_unix_bits(mode),
             uid,
             gid,
             is_whiteout,
@@ -716,44 +662,45 @@ pub(crate) fn scan_blob_targets<R: Read>(
     let mut archive = Archive::new(decode_layer(reader, media_type)?);
     let mut dup_hashes: HashMap<String, String> = HashMap::new();
     let mut seen_strip = 0usize;
+    let mut chunk_buf = [0u8; 64 * 1024];
     for entry in archive.entries().context(TarSnafu {})? {
         let mut entry = entry.context(TarSnafu {})?;
-        let raw = entry
-            .path()
-            .context(TarSnafu {})?
-            .to_string_lossy()
-            .into_owned();
-        let normalized = normalize_tar_path(&raw);
-        let want_strip = strip_targets.contains(normalized);
-        let dup_key = if dup_targets.contains(&raw) {
-            Some(raw.clone())
-        } else if dup_targets.contains(normalized) {
-            Some(normalized.to_string())
-        } else {
-            None
+        let (strip_key, dup_key) = {
+            let raw_cow = entry.path().context(TarSnafu {})?;
+            let raw = raw_cow.to_string_lossy();
+            let normalized = normalize_tar_path(&raw);
+            let strip_key = strip_targets
+                .contains(normalized)
+                .then(|| normalized.to_string());
+            let dup_key = if dup_targets.contains(raw.as_ref()) {
+                Some(raw.into_owned())
+            } else if dup_targets.contains(normalized) {
+                Some(normalized.to_string())
+            } else {
+                None
+            };
+            (strip_key, dup_key)
         };
-        if !want_strip && dup_key.is_none() {
+        if strip_key.is_none() && dup_key.is_none() {
             continue;
         }
         let size = entry.size();
-        if want_strip {
+        if let Some(strip_path) = strip_key {
             seen_strip += 1;
             if size <= max_strip_bytes {
                 let mut content = Vec::with_capacity(size as usize);
                 entry.read_to_end(&mut content).context(IoSnafu {})?;
-                on_strip(normalized, &content);
+                on_strip(&strip_path, &content);
                 if let Some(k) = dup_key {
                     dup_hashes.insert(k, blake3::hash(&content).to_hex().to_string());
                 }
             } else if let Some(k) = dup_key {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update_reader(&mut entry).context(IoSnafu {})?;
-                dup_hashes.insert(k, hasher.finalize().to_hex().to_string());
+                let digest = hash_reader(&mut entry, &[], &mut chunk_buf)?;
+                dup_hashes.insert(k, blake3::Hash::from_bytes(digest).to_hex().to_string());
             }
         } else if let Some(k) = dup_key {
-            let mut hasher = blake3::Hasher::new();
-            hasher.update_reader(&mut entry).context(IoSnafu {})?;
-            dup_hashes.insert(k, hasher.finalize().to_hex().to_string());
+            let digest = hash_reader(&mut entry, &[], &mut chunk_buf)?;
+            dup_hashes.insert(k, blake3::Hash::from_bytes(digest).to_hex().to_string());
         }
         if seen_strip >= strip_targets.len() && dup_hashes.len() >= dup_targets.len() {
             break;
@@ -1208,7 +1155,11 @@ mod tests {
         for ft in file_types {
             for perm in perm_samples {
                 let m = ft | perm;
-                assert_eq!(format_unix_mode(m), unix_mode::to_string(m), "mode={m:o}");
+                assert_eq!(
+                    UnixMode::from_unix_bits(m).as_str(),
+                    unix_mode::to_string(m),
+                    "mode={m:o}"
+                );
             }
         }
     }

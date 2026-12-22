@@ -184,6 +184,31 @@ pub async fn read_last_known(
     Some((entry.result, entry.cached_at))
 }
 
+fn write_analysis_sync(path: &Path, digest: &str, arch: &str, result: &DockerAnalyzeResult) {
+    let encoded = encode_analysis_ref(
+        SCHEMA_VERSION,
+        env!("CARGO_PKG_VERSION"),
+        digest,
+        arch,
+        Timestamp::now().as_second(),
+        result,
+    );
+    let tmp = tmp_sibling_path(path);
+    let outcome = (|| -> IoResult<()> {
+        let compressed = compress(&encoded, 1)?;
+        let mut payload = Vec::with_capacity(4 + compressed.len());
+        payload.extend_from_slice(&BINARY_MAGIC);
+        payload.extend_from_slice(&compressed);
+        fs_write(&tmp, &payload)?;
+        rename(&tmp, path)?;
+        Ok(())
+    })();
+    if let Err(e) = outcome {
+        let _ = remove_file(&tmp);
+        warn!(err = e.to_string(), "failed to write analysis cache");
+    }
+}
+
 /// Best-effort atomic write of the analysis cache entry.
 pub async fn write_analysis(
     store: &CacheStore,
@@ -194,33 +219,38 @@ pub async fn write_analysis(
     let path = cache_file_path_in(store.analysis_dir(), digest, arch);
     let digest = digest.to_string();
     let arch = arch.to_string();
-    let join = task::spawn_blocking(move || {
-        let encoded = encode_analysis_ref(
-            SCHEMA_VERSION,
-            env!("CARGO_PKG_VERSION"),
-            &digest,
-            &arch,
-            Timestamp::now().as_second(),
-            result.as_ref(),
-        );
-        let tmp = tmp_sibling_path(&path);
-        let outcome = (|| -> IoResult<()> {
-            let compressed = compress(&encoded, 1)?;
-            let mut payload = Vec::with_capacity(4 + compressed.len());
-            payload.extend_from_slice(&BINARY_MAGIC);
-            payload.extend_from_slice(&compressed);
-            fs_write(&tmp, &payload)?;
-            rename(&tmp, &path)?;
-            Ok(())
-        })();
-        if let Err(e) = outcome {
-            let _ = remove_file(&tmp);
-            warn!(err = e.to_string(), "failed to write analysis cache");
-        }
-    })
-    .await;
+    let join =
+        task::spawn_blocking(move || write_analysis_sync(&path, &digest, &arch, result.as_ref()))
+            .await;
     if let Err(e) = join {
         warn!(err = e.to_string(), "analysis cache task failed");
+    }
+}
+
+/// Write the analysis cache entry and record `last_known` for `image_ref`.
+/// When `background` is true, compression + atomic write + ref update run in a
+/// detached task so interactive requests return immediately.
+pub async fn write_analysis_with_ref(
+    store: Arc<CacheStore>,
+    digest: &str,
+    arch: &str,
+    image_ref: &str,
+    ref_arch: &str,
+    result: Arc<DockerAnalyzeResult>,
+    background: bool,
+) {
+    if background {
+        let digest = digest.to_string();
+        let arch = arch.to_string();
+        let image_ref = image_ref.to_string();
+        let ref_arch = ref_arch.to_string();
+        tokio::spawn(async move {
+            write_analysis(&store, &digest, &arch, result).await;
+            remember_digest(&store, &image_ref, &ref_arch, &digest).await;
+        });
+    } else {
+        write_analysis(&store, digest, arch, result).await;
+        remember_digest(&store, image_ref, ref_arch, digest).await;
     }
 }
 

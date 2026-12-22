@@ -24,7 +24,7 @@ use diving_app::config::merge_registry_rules;
 use diving_core::{is_local_runtime_installed, ordered_local_runtimes};
 use diving_model::{
     BaseLayerMode, DiffOptions, DockerAnalyzeResult, DockerAnalyzeSummary, FileTreeItem, ImageDiff,
-    ImagePreview, LocalContainerImage, LocalRuntime, ProgressEvent, RegistryRule,
+    ImagePreview, LocalContainerImage, LocalRuntime, ProgressEvent, RegistryRule, UnixMode,
     build_recommendations, normalize_registry_host_pattern, to_diff_markdown, to_markdown,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -63,7 +63,7 @@ use crate::domain::model::{
 use crate::domain::service::{
     AnalyzeMessage, AnalyzeTaskHandle, DiffMessage, DiffRunResult, DivingService, ServerInfo,
 };
-use crate::domain::treemap::{FsNode, build_final_tree};
+use crate::domain::treemap::FsNode;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::domain::updater::{
     CURRENT_VERSION, InstallOutcome, UpdateCheck, asset_name, auto_check_disabled_by_env,
@@ -104,9 +104,9 @@ pub struct PreviewTarget {
     pub media_type: String,
     pub path: String,
     pub size: u64,
-    pub mode: String,
-    pub uid: u64,
-    pub gid: u64,
+    pub mode: UnixMode,
+    pub uid: u32,
+    pub gid: u32,
 }
 
 /// Fixed-footer hover details displayed below the `Treemap` visualization.
@@ -318,6 +318,7 @@ pub struct AppState {
     pub result: Signal<Option<Arc<DockerAnalyzeResult>>>,
     pub summary: Signal<Option<SharedRef<DockerAnalyzeSummary>>>,
     pub final_tree: Signal<Option<SharedRef<FsNode>>>,
+    pub final_tree_pending: Signal<bool>,
     pub active_tab: Signal<InspectorTab>,
     pub layer_filter: Signal<LayerFilterMode>,
     pub layer_order: Signal<LayerSortOrder>,
@@ -601,6 +602,7 @@ impl AppState {
             result: signal(None),
             summary: signal(None),
             final_tree: signal(None),
+            final_tree_pending: signal(false),
             active_tab: signal(InspectorTab::FileTree),
             layer_filter: signal(LayerFilterMode::All),
             layer_order: signal(saved_layer_order),
@@ -719,7 +721,32 @@ impl AppState {
             local_confirm_pending: Rc::new(Cell::new(false)),
         };
         state.install_responsive_sync();
+        state.install_lazy_final_tree();
         state
+    }
+
+    fn install_lazy_final_tree(&self) {
+        let lazy_state = self.clone();
+        effect(move || {
+            if lazy_state.active_tab.get() != InspectorTab::Treemap
+                || !lazy_state.final_tree_pending.get()
+            {
+                return;
+            }
+            lazy_state.final_tree_pending.set(false);
+            let Some(res) = lazy_state.result.get_untracked() else {
+                return;
+            };
+            let expected_seq = lazy_state.result_seq.get_untracked();
+            let tree_state = lazy_state.clone();
+            lazy_state
+                .service
+                .build_final_tree_async(lazy_state.root_owner, res, move |tree| {
+                    if tree_state.result_seq.get_untracked() == expected_seq {
+                        tree_state.final_tree.set(Some(SharedRef(tree)));
+                    }
+                });
+        });
     }
 
     /// Spawns a UI async receiver on the root `App` owner so closing dialogs/menus never cancels it.
@@ -1096,14 +1123,13 @@ impl AppState {
             self.tree_show_meta_cols.set(false);
         }
         self.summary.set(Some(SharedRef::new(result.summary())));
-        self.final_tree.set(Some(SharedRef::new(build_final_tree(
-            &result.file_tree_list,
-        ))));
+        self.final_tree.set(None);
         self.selected_layer.set(default_selected_layer(
             &result.layers,
             self.layer_order.get_untracked(),
         ));
         self.result.set(Some(result));
+        self.final_tree_pending.set(true);
     }
 
     pub fn open_header_search(&self) {
@@ -1384,17 +1410,9 @@ impl AppState {
         self.analyze_error.set(None);
         self.failed_analyze_image.set(None);
 
-        // Precompute the merged final filesystem tree off the UI thread for instant Treemap tab switches.
-        let tree_state = self.clone();
-        self.service
-            .build_final_tree_async(self.root_owner, res, move |tree| {
-                if tree_state.result_seq.get_untracked() == next_result_seq {
-                    tree_state.final_tree.set(Some(SharedRef(tree)));
-                }
-            });
-
         // Reset per-image inspector state
         self.active_tab.set(InspectorTab::FileTree);
+        self.final_tree_pending.set(true);
         self.layer_filter.set(LayerFilterMode::All);
         self.selected_layer.set(initial_layer);
         self.command_expanded.set(false);
@@ -1507,7 +1525,7 @@ impl AppState {
             media_type: layer.media_type.clone(),
             path: row.key.clone(),
             size: row.size,
-            mode: row.mode.clone(),
+            mode: row.mode,
             uid: row.uid,
             gid: row.gid,
         }));

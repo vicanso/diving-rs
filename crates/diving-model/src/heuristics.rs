@@ -20,6 +20,37 @@ pub fn has_path_frag(path: &str, frag: &str) -> bool {
     false
 }
 
+/// Case-insensitive substring check where `needle_lower` is already lowercased.
+/// Zero heap allocations for all ASCII needles and ASCII haystacks.
+pub fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if needle_lower.is_ascii() {
+        let hb = haystack.as_bytes();
+        let nb = needle_lower.as_bytes();
+        if hb.len() < nb.len() {
+            return false;
+        }
+        let first_lo = nb[0];
+        let first_hi = first_lo.to_ascii_uppercase();
+        let tail = &nb[1..];
+        for i in 0..=hb.len() - nb.len() {
+            let b = hb[i];
+            if (b == first_lo || b == first_hi)
+                && hb[i + 1..i + 1 + tail.len()].eq_ignore_ascii_case(tail)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    if haystack.is_ascii() {
+        return false;
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 /// Package-manager cache paths that should not ship in production images.
 #[doc(hidden)]
 pub fn is_pkg_cache(path: &str) -> bool {
@@ -373,5 +404,16 @@ mod tests {
             "container image delete mysql:8.4 failed: image is in use by container cyberapi-mysql"
         ));
         assert!(!is_image_in_use_error("No such image: missing:latest"));
+    }
+
+    #[test]
+    fn contains_ignore_case_handles_ascii_and_unicode() {
+        assert!(contains_ignore_case("Usr/Lib/LibZ.so", ""));
+        assert!(contains_ignore_case("Usr/Lib/LibZ.so", "libz"));
+        assert!(contains_ignore_case("Usr/Lib/LibZ.so", "usr/lib/libz.so"));
+        assert!(!contains_ignore_case("usr/bin/sh", "libz"));
+        assert!(!contains_ignore_case("a", "ab"));
+        assert!(contains_ignore_case("data/Übung.txt", "übung"));
+        assert!(!contains_ignore_case("data/plain.txt", "übung"));
     }
 }
