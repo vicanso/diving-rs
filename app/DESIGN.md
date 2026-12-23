@@ -31,7 +31,7 @@
 3. **SVG 静态资源特性门控（0.6.1 #2615）**：通过 `asset!` / `assets!` 打包静态 SVG 图标时，必须在各桌面平台依赖（`nsh-platform-macos`、`nsh-platform-linux`、`nsh-platform-windows`）显式启用 `svg` feature，避免构建期报错。
 4. **右键上下文菜单事件类型（0.6.0 #2202）**：Rust 侧 `ContextMenu` 监听签名使用 `ContextMenuEvents`（而非旧版 `MenuEvent`）。
 5. **原生 Spring 过渡动画（0.6.0 #2259）**：`Transition` 为 `#[non_exhaustive]` 且原生支持 `spring` 曲线，用于侧抽屉、面板展开与物理复位。
-6. **GitHub Releases 自更新器与平台包规范**：`app/Cargo.toml` 不启用 `nsh-platform-*` 的 `updater` / `shader` / `plot` 特性，更新流程由 `app/src/domain/updater.rs` 自主驱动：查询 `https://api.github.com/repos/vicanso/diving/releases/latest`，记录 48 小时检查节流与跳过版本号至 `~/.diving/update-check.json`，按平台下载 `Diving-macos-universal.dmg` / `Diving-linux-{x86_64,aarch64}.tar.gz` / `Diving-windows-{x86_64,aarch64}.zip` 并严格校验 `SHA256SUMS.txt`（回退 `SHA256SUMS`）；macOS 通过 `hdiutil` 静默挂载、校验 `CFBundleIdentifier = "io.github.vicanso.diving"` 与 `ditto` 替换 `Diving.app` 并自动重启（权限受限时回退至 Finder 挂载交付），启动时清扫遗留安装包挂载卷，在测试/无头环境下禁用后台自动检查。
+6. **GitHub Releases 自更新器与平台包规范**：`app/Cargo.toml` 不启用 `nsh-platform-*` 的 `updater` / `shader` / `plot` 特性，更新流程由 `app/src/domain/updater.rs` 自主驱动：查询 `https://api.github.com/repos/vicanso/diving-rs/releases/latest`，记录 48 小时检查节流与跳过版本号至 `~/.diving/update-check.json`，按平台下载 `Diving-macos-universal.dmg` / `Diving-linux-{x86_64,aarch64}.tar.gz` / `Diving-windows-{x86_64,aarch64}.zip` 并严格校验 `SHA256SUMS.txt`（回退 `SHA256SUMS`）；macOS 通过 `hdiutil` 静默挂载、校验 `CFBundleIdentifier = "io.github.vicanso.diving"` 与 `ditto` 替换 `Diving.app` 并自动重启（权限受限时回退至 Finder 挂载交付），启动时清扫遗留安装包挂载卷，在测试/无头环境下禁用后台自动检查。
 7. **指针光标礼仪（0.6.0 #2224）**：按钮、标签页、下拉选择器、列表行等应用内交互控件一律使用系统默认箭头光标；**仅外链（`link()`，`role="link"`）使用 `cursor_pointer()`**；拖拽分割条按实际方向使用 resize 光标。
 
 ---

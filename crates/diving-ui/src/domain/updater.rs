@@ -1,6 +1,6 @@
-//! GitHub Releases self-updater for Diving Desktop (`vicanso/diving`).
+//! GitHub Releases self-updater for Diving Desktop (`vicanso/diving-rs`).
 //!
-//! Checks `https://api.github.com/repos/vicanso/diving/releases/latest` at most once
+//! Checks `https://api.github.com/repos/vicanso/diving-rs/releases/latest` at most once
 //! every 48 hours in `~/.diving/update-check.json`, downloads the matching platform
 //! asset with progress updates and retries, verifies SHA-256 against `SHA256SUMS.txt`
 //! (falling back to `SHA256SUMS`), installs in place, and relaunches.
@@ -43,19 +43,19 @@ pub const CURRENT_VERSION: &str = match option_env!("DIVING_APP_VERSION") {
 };
 
 /// GitHub repository slug hosting Diving Desktop releases.
-pub const REPO_SLUG: &str = "vicanso/diving";
+pub const REPO_SLUG: &str = "vicanso/diving-rs";
 
 /// Latest release endpoint on the GitHub REST API.
-pub const RELEASE_API_URL: &str = "https://api.github.com/repos/vicanso/diving/releases/latest";
+pub const RELEASE_API_URL: &str = "https://api.github.com/repos/vicanso/diving-rs/releases/latest";
 
 /// Releases list endpoint used to stitch intermediate release notes.
-pub const RELEASE_LIST_URL: &str = "https://api.github.com/repos/vicanso/diving/releases";
+pub const RELEASE_LIST_URL: &str = "https://api.github.com/repos/vicanso/diving-rs/releases";
 
 /// Base URL prefix for release artifact downloads.
-pub const RELEASES_BASE_URL: &str = "https://github.com/vicanso/diving/releases/download";
+pub const RELEASES_BASE_URL: &str = "https://github.com/vicanso/diving-rs/releases/download";
 
 /// Web releases page fallback when manual download is needed.
-pub const RELEASES_PAGE_URL: &str = "https://github.com/vicanso/diving/releases";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/vicanso/diving-rs/releases";
 
 /// macOS bundle identifier verified against mounted `.dmg` payloads before swap.
 pub const BUNDLE_ID: &str = "io.github.vicanso.diving";
@@ -1476,6 +1476,34 @@ mod tests {
             }
         });
         (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn release_endpoints_match_cargo_pkg_repository() {
+        assert_eq!(
+            env!("CARGO_PKG_REPOSITORY"),
+            format!("https://github.com/{REPO_SLUG}")
+        );
+        assert_eq!(
+            RELEASE_API_URL,
+            format!("https://api.github.com/repos/{REPO_SLUG}/releases/latest")
+        );
+        assert_eq!(
+            RELEASE_LIST_URL,
+            format!("https://api.github.com/repos/{REPO_SLUG}/releases")
+        );
+        assert_eq!(
+            RELEASES_BASE_URL,
+            format!("https://github.com/{REPO_SLUG}/releases/download")
+        );
+        assert_eq!(
+            RELEASES_PAGE_URL,
+            format!("https://github.com/{REPO_SLUG}/releases")
+        );
+        assert_eq!(
+            release_download_url("v0.15.0", "Diving-macos-universal.dmg"),
+            "https://github.com/vicanso/diving-rs/releases/download/v0.15.0/Diving-macos-universal.dmg"
+        );
     }
 
     #[test]
