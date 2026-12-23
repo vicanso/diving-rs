@@ -4,8 +4,8 @@ on:
   push:
     tags: ["nightly"]
   schedule:
-    # Run once a day at 19:00 UTC (03:00 CST).
-    - cron: "0 19 * * *"
+    # Run once a day at 06:37 UTC (14:37 CST), off-peak for US/EU runners and staggered off :00.
+    - cron: "37 6 * * *"
   workflow_dispatch:
     inputs:
       force:
